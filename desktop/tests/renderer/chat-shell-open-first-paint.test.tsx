@@ -21,12 +21,14 @@ vi.mock('../../renderer/src/components/ChatRightSurface', () => ({
   ChatRightSurface: ({ children }: React.PropsWithChildren) => <>{children}</>,
 }));
 vi.mock('../../renderer/src/components/ChatView', () => ({
-  ChatView: ({ thread, messages, historyContent }: {
+  ChatView: ({ thread, messages, historyContent, onQueue }: {
     thread: { title: string };
     messages: { id: string; content: string }[];
     historyContent?: React.ReactNode;
+    onQueue?: unknown;
   }) => (
     <section aria-label={thread.title}>
+      <div data-testid="chat-compose" data-ready={onQueue ? 'yes' : 'no'} />
       {historyContent}
       {messages.map(message => <div key={message.id}>{message.content}</div>)}
     </section>
@@ -188,4 +190,16 @@ it('keeps the error and reload flow when getThread fails', async () => {
   fireEvent.click(screen.getByRole('button', { name: zh.chatShell.reloadThread }));
   expect(await screen.findByText('retry-turn')).toBeVisible();
   expect(screen.queryByText(zh.chatShell.threadLoadFailed)).toBeNull();
+});
+
+it('shows history-unavailable and unlocks compose when the latest recovery rejects', async () => {
+  api.getThread.mockResolvedValue(record('reject-latest', ['broken-turn']));
+  api.recoverTask.mockRejectedValue(new Error('recover failed'));
+  open('reject-latest');
+
+  expect(await screen.findByText(zh.chatShell.historyUnavailable('broken-turn'))).toBeVisible();
+  expect(screen.queryByText(zh.chatShell.threadLoading)).toBeNull();
+  await waitFor(() => {
+    expect(screen.getByTestId('chat-compose')).toHaveAttribute('data-ready', 'yes');
+  });
 });
