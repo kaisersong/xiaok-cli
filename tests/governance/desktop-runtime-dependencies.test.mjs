@@ -107,18 +107,41 @@ test('a non-object dependencies field fails instead of passing', () => {
   assert.throws(() => findDesktopRuntimeDependencyViolations(root), /dependencies is not an object/);
 });
 
-function materialize(rev) {
-  if (spawnSync('git', ['-C', repo, 'cat-file', '-e', `${rev}^{commit}`], { stdio: 'ignore' }).status !== 0) {
-    const remote = spawnSync('git', ['-C', repo, 'remote', 'get-url', 'origin'], { encoding: 'utf8' });
-    if (remote.status !== 0) throw new Error(`historical commit ${rev} is not available and origin is unknown`);
-    const fetched = spawnSync('git', ['-C', repo, 'fetch', '--no-tags', '--depth=1', remote.stdout.trim(), rev], { encoding: 'utf8' });
-    if (fetched.status !== 0) throw new Error(`cannot fetch ${rev}: ${fetched.stderr}`);
+function redactGit(text) {
+  return String(text ?? '').replace(/https:\/\/[^@\s]+@/g, 'https://').replace(/x-access-token:[^\s]+/g, 'x-access-token:redacted');
+}
+
+// Actions checks out with depth 1. GitHub only serves a raw commit to
+// `git fetch` when the argument is the full 40-character SHA.
+const HISTORICAL_COMMITS = {
+  slim: '890c6504ad802e06792d38910b09773b62964dd2',
+  reactQuery: '0c6c0632f644b218bb99647bcb85c55ae628d9c4',
+  cultUi: 'e1db0dd48c97e51c1b67728318c54be65227dcf4',
+};
+
+function fetchHistorical(rev) {
+  const remote = spawnSync('git', ['-C', repo, 'remote', 'get-url', 'origin'], { encoding: 'utf8' });
+  if (remote.status !== 0) throw new Error(`historical commit ${rev} is not available and origin is unknown`);
+  const source = mkdtempSync(join(tmpdir(), 'xiaok-deps-git-'));
+  roots.push(source);
+  const init = spawnSync('git', ['init', '--quiet', source], { encoding: 'utf8' });
+  if (init.status !== 0) throw new Error(redactGit(init.stderr) || 'git init failed');
+  const header = spawnSync('git', ['-C', repo, 'config', '--local', '--get', 'http.https://github.com/.extraheader'], { encoding: 'utf8' });
+  if (header.status === 0 && header.stdout.trim()) {
+    const configured = spawnSync('git', ['-C', source, 'config', 'http.https://github.com/.extraheader', header.stdout.trim()], { encoding: 'utf8' });
+    if (configured.status !== 0) throw new Error(redactGit(configured.stderr) || 'git config failed');
   }
+  const fetched = spawnSync('git', ['-C', source, 'fetch', '--no-tags', '--depth=1', remote.stdout.trim(), rev], { encoding: 'utf8' });
+  if (fetched.status !== 0) throw new Error(`cannot fetch ${rev}: ${redactGit(fetched.stderr)}`);
+  return source;
+}
+
+function violationsAt(source, tree) {
   const present = ['desktop/package.json', 'desktop/electron', 'desktop/shared', 'desktop/renderer/src', 'src']
-    .filter((path) => spawnSync('git', ['-C', repo, 'cat-file', '-e', `${rev}:${path}`], { stdio: 'ignore' }).status === 0);
+    .filter((path) => spawnSync('git', ['-C', source, 'cat-file', '-e', `${tree}:${path}`], { stdio: 'ignore' }).status === 0);
   assert.ok(present.includes('desktop/package.json'));
-  const archive = spawnSync('git', ['-C', repo, 'archive', rev, '--', ...present], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 });
-  if (archive.status !== 0) throw new Error(archive.stderr.toString() || archive.error?.message || 'git archive failed');
+  const archive = spawnSync('git', ['-C', source, 'archive', tree, '--', ...present], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 });
+  if (archive.status !== 0) throw new Error(redactGit(archive.stderr) || archive.error?.message || 'git archive failed');
   const dir = mkdtempSync(join(tmpdir(), 'xiaok-desktop-deps-'));
   roots.push(dir);
   const extracted = spawnSync('tar', ['-x', '-C', dir], { input: archive.stdout, maxBuffer: 64 * 1024 * 1024 });
@@ -126,12 +149,21 @@ function materialize(rev) {
   return findDesktopRuntimeDependencyViolations(dir).violations;
 }
 
+function materialize(rev) {
+  if (spawnSync('git', ['-C', repo, 'cat-file', '-e', `${rev}^{commit}`], { stdio: 'ignore' }).status === 0) return violationsAt(repo, rev);
+  return violationsAt(fetchHistorical(rev), 'FETCH_HEAD');
+}
+
 test('890c6504 left only main-process packages in desktop dependencies', () => {
-  assert.deepEqual(materialize('890c6504').map((violation) => violation.name), []);
+  assert.deepEqual(materialize(HISTORICAL_COMMITS.slim).map((violation) => violation.name), []);
+});
+
+test('a depth-1 fetch of 890c6504 still has no renderer production dependency', () => {
+  assert.deepEqual(violationsAt(fetchHistorical(HISTORICAL_COMMITS.slim), 'FETCH_HEAD').map((violation) => violation.name), []);
 });
 
 test('0c6c0632 put @tanstack/react-query back into dependencies for a renderer import', () => {
-  const violations = materialize('0c6c0632');
+  const violations = materialize(HISTORICAL_COMMITS.reactQuery);
   const hit = violations.find((violation) => violation.name === '@tanstack/react-query');
   assert.ok(hit, violations.map((violation) => `${violation.name}:${violation.kind}`).join(','));
   assert.equal(hit.kind, 'renderer-only');
@@ -143,7 +175,7 @@ test('0c6c0632 put @tanstack/react-query back into dependencies for a renderer i
 });
 
 test('e1db0dd4 added renderer packages and an unused package to dependencies', () => {
-  const byName = new Map(materialize('e1db0dd4').map((violation) => [violation.name, violation]));
+  const byName = new Map(materialize(HISTORICAL_COMMITS.cultUi).map((violation) => [violation.name, violation]));
   assert.equal(byName.get('clsx')?.kind, 'renderer-only');
   assert.match(byName.get('clsx')?.evidence ?? '', /desktop\/renderer\/src\/lib\/utils\.ts$/);
   assert.equal(byName.get('tailwind-merge')?.kind, 'renderer-only');
