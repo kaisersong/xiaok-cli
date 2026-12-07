@@ -8,12 +8,10 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { silentRefresh } from '../shared'
-import { isLocalMode } from '../shared/desktop'
 import {
   isApiError,
   listThreads,
-  streamThreadRunStateEvents,
+  THREAD_LIST_CHANGED_EVENT,
   updateThreadMode,
   updateThreadSidebarState,
   type CollaborationMode,
@@ -67,9 +65,8 @@ export interface ThreadListContextValue {
 }
 
 const ThreadListContext = createContext<ThreadListContextValue | null>(null)
-const INITIAL_RECONNECT_MS = 1000
-const MAX_RECONNECT_MS = 30_000
-const MAX_CONSECUTIVE_FAILURES = 20
+const THREAD_LIST_REFRESH_MS = 30_000
+const THREAD_LIST_RETRY_MS = 1_000
 const GTD_BUCKETS: readonly ThreadGtdBucket[] = ['inbox', 'todo', 'waiting', 'someday', 'archived']
 const GTD_BUCKET_SET = new Set<ThreadGtdBucket>(GTD_BUCKETS)
 
@@ -307,19 +304,20 @@ export function ThreadListProvider({ children }: { children: ReactNode }) {
     return { migratedItems, failedThreadIds }
   }, [])
 
-  const syncThreadList = useCallback(async (token: string) => {
+  const syncThreadList = useCallback(async (token: string, isCurrent: () => boolean) => {
     try {
-      const [chatItems, workItems] = await Promise.all([
-        listThreads(token, { limit: 200, mode: 'chat' }),
-        listThreads(token, { limit: 200, mode: 'work' }),
-      ])
+      const rows = await listThreads(token, { limit: Number.MAX_SAFE_INTEGER })
+      if (!isCurrent()) return
+      const chatItems = rows.filter(thread => thread.mode === 'chat').slice(0, 200)
+      const workItems = rows.filter(thread => thread.mode === 'work').slice(0, 200)
       const migratedItems = await migrateLegacyThreadModes(token)
+      if (!isCurrent()) return
       const modeItemsById = new Map<string, ThreadResponse>()
       for (const thread of [...chatItems, ...workItems, ...migratedItems]) {
         modeItemsById.set(thread.id, thread)
       }
       const sidebarMigration = await migrateLegacySidebarState(token, Array.from(modeItemsById.values()))
-      if (!mountedRef.current) return
+      if (!isCurrent()) return
       const itemsById = new Map<string, ThreadResponse>()
       for (const thread of [...modeItemsById.values(), ...sidebarMigration.migratedItems]) {
         itemsById.set(thread.id, thread)
@@ -334,7 +332,7 @@ export function ThreadListProvider({ children }: { children: ReactNode }) {
       if (completedThreadIds.length > 0) addCompletedUnread(completedThreadIds)
       if (nextRunning.size > 0) clearCompletedUnread(nextRunning)
     } catch (error) {
-      if (mountedRef.current) setReadUnavailable(true)
+      if (isCurrent()) setReadUnavailable(true)
       throw error
     }
   }, [addCompletedUnread, clearCompletedUnread, migrateLegacySidebarState, migrateLegacyThreadModes, replaceRunningThreadIds])
@@ -347,79 +345,64 @@ export function ThreadListProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!accessToken) return
     let stopped = false
-    let streamController: AbortController | null = null
-    let retryTimer: ReturnType<typeof setTimeout> | null = null
-    let streamAccessToken = accessToken
-    let consecutiveFailures = 0
+    let reading = false
+    let invalidated = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let retryDelay = THREAD_LIST_RETRY_MS
 
-    const clearRetryTimer = () => {
-      if (retryTimer === null) return
-      clearTimeout(retryTimer)
-      retryTimer = null
+    const clearTimer = () => {
+      clearTimeout(timer)
+      timer = undefined
     }
 
-    const scheduleReconnect = (connect: () => void) => {
-      consecutiveFailures++
-      if (consecutiveFailures > MAX_CONSECUTIVE_FAILURES) {
-        // 降级为低频全量轮询
-        retryTimer = setTimeout(() => {
-          void syncThreadList(streamAccessToken).catch(() => {
-            // The sync owner retains the current rows and exposes its failure.
-          }).finally(() => {
-            consecutiveFailures = 0  // 成功后重置
-            scheduleReconnect(connect)
-          })
-        }, 30_000)
-        return
+    async function refresh() {
+      if (stopped || reading || document.hidden) return
+      clearTimer()
+      reading = true
+      invalidated = false
+      let delay = THREAD_LIST_REFRESH_MS
+      try {
+        await syncThreadList(accessToken, () => !stopped)
+        retryDelay = THREAD_LIST_RETRY_MS
+      } catch {
+        delay = retryDelay
+        retryDelay = Math.min(retryDelay * 2, THREAD_LIST_REFRESH_MS)
+      } finally {
+        reading = false
       }
-      const delay = Math.min(INITIAL_RECONNECT_MS * Math.pow(2, consecutiveFailures - 1), MAX_RECONNECT_MS)
-      clearRetryTimer()
-      retryTimer = setTimeout(connect, delay)
+      if (stopped || document.hidden) return
+      if (invalidated) {
+        void refresh()
+      } else {
+        timer = setTimeout(onForeground, delay)
+      }
     }
 
-    const connect = () => {
-      if (stopped) return
-      const controller = new AbortController()
-      streamController = controller
-      let shouldReconnect = true
-
-      void (async () => {
-        await syncThreadList(streamAccessToken)
-        if (stopped || controller.signal.aborted) return
-        consecutiveFailures = 0
-        await streamThreadRunStateEvents(streamAccessToken, {
-          signal: controller.signal,
-          onEvent: (event) => {
-            if (stopped) return
-            applyThreadState(event.thread_id, event.active_run_id, event.title)
-          },
-        })
-      })()
-        .catch((err: unknown) => {
-          if (controller.signal.aborted) return
-          if (isApiError(err) && err.status === 401 && !isLocalMode()) {
-            return silentRefresh()
-              .then((token) => { streamAccessToken = token })
-              .catch(() => { shouldReconnect = false })
-          }
-          if (isApiError(err) && (err.status === 401 || err.status === 403)) {
-            shouldReconnect = false
-          }
-        })
-        .finally(() => {
-          if (stopped || controller.signal.aborted || !shouldReconnect) return
-          scheduleReconnect(connect)
-        })
+    function onForeground() {
+      if (document.hidden) clearTimer()
+      else void refresh()
     }
 
-    connect()
+    function onListChanged() {
+      if (reading) invalidated = true
+      else void refresh()
+    }
+
+    window.addEventListener('focus', onForeground)
+    document.addEventListener('visibilitychange', onForeground)
+    window.addEventListener(THREAD_LIST_CHANGED_EVENT, onListChanged)
+    window.addEventListener('xiaok:scheduled-tasks-updated', onListChanged)
+    void refresh()
 
     return () => {
       stopped = true
-      clearRetryTimer()
-      streamController?.abort()
+      clearTimer()
+      window.removeEventListener('focus', onForeground)
+      document.removeEventListener('visibilitychange', onForeground)
+      window.removeEventListener(THREAD_LIST_CHANGED_EVENT, onListChanged)
+      window.removeEventListener('xiaok:scheduled-tasks-updated', onListChanged)
     }
-  }, [accessToken, applyThreadState, syncThreadList])
+  }, [accessToken, syncThreadList])
 
   const addThread = useCallback((thread: ThreadResponse) => {
     let nextThread = thread
