@@ -1,3 +1,4 @@
+import { projectToolDisclosure } from '../tools/disclosure-budget.js';
 import {createOriginalModelSdkAttemptTransport,finishOriginalModelSdkAttempt} from '../runtime/original-model-sdk-attempt.js';
 import type {Stream as OriginalOpenAiStream} from 'openai/core/streaming';
 import { associateModelFailure, createModelProviderError, getModelFailure, type ModelFailureProvider } from '../runtime/model-failure.js';
@@ -778,6 +779,15 @@ export class OpenAIAdapter implements ModelAdapter {
   private buildChatRequest(
     messages: Message[], tools: ToolDefinition[], systemPrompt: string, options?: StreamOptions,
   ): OpenAI.ChatCompletionCreateParamsStreaming {
+    if (this.harnessContext.profile.id === 'generic-openai'
+      && this.harnessContext.identity.providerType === 'custom'
+      && this.harnessContext.identity.protocol === 'openai_legacy') {
+      const disclosed = projectToolDisclosure(messages, tools);
+      if (disclosed !== tools) {
+        tools = disclosed;
+        systemPrompt += '\nDiscover MCP tools with tool_search, then use select:exact_tool_name to make the selected tool available for this turn.';
+      }
+    }
     const normalizeToolSchema = this.harnessContext.profile.normalizeToolSchema;
     const shouldNormalizeToolSchemas = (
       this.harnessContext.flags.normalizeToolSchema

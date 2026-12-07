@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { platform } from 'node:process';
 
@@ -206,6 +207,51 @@ describe('chat CLI smoke', () => {
       await server.close();
     }
   }, 10_000);
+
+  itIfCanSpawn('reports a held transcript lease without crashing', async () => {
+    const rootDir = realpathSync(mkdtempSync(join(tmpdir(), 'xiaok-chat-lease-')));
+    const configDir = join(rootDir, 'config');
+    tempDirs.push(rootDir);
+    ensureTestDistPackageJson();
+    writeConfig(configDir, {
+      schemaVersion: 1,
+      defaultModel: 'custom',
+      models: { custom: { baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'test-key', model: 'fixture' } },
+    });
+
+    const transcriptUrl = pathToFileURL(join(cliEntryPath, '..', 'ui', 'transcript.js')).href;
+    const storageUrl = pathToFileURL(join(cliEntryPath, '..', 'ui', 'transcript-storage.js')).href;
+    const preload = join(rootDir, 'hold-transcript.mjs');
+    writeFileSync(preload, `
+      import { FileTranscriptLogger } from ${JSON.stringify(transcriptUrl)};
+      import { acquireTranscriptLease } from ${JSON.stringify(storageUrl)};
+      const open = FileTranscriptLogger.open;
+      FileTranscriptLogger.open = async function (sessionId) {
+        const lease = await acquireTranscriptLease(sessionId);
+        try { return await open.call(this, sessionId); }
+        finally { lease.close(); }
+      };
+    `);
+
+    await expect(execFileAsync(process.execPath, [
+      '--import', profileAccountChildSetupPath, '--import', preload,
+      cliEntryPath, 'chat', '--auto', '-p', 'fixture',
+    ], {
+      cwd: rootDir,
+      env: {
+        ...process.env,
+        HOME: rootDir,
+        XIAOK_CONFIG_DIR: configDir,
+        XIAOK_TEST_ACCOUNT_HOME: rootDir,
+        XIAOK_DISABLE_GLOBAL_PLUGINS: '1',
+      },
+      timeout: 25_000,
+    })).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining('该会话记录正在被另一个 Xiaok 进程或归档操作占用'),
+    });
+    expect(existsSync(join(configDir, 'crashes'))).toBe(false);
+  }, 30_000);
 
   itIfCanSpawnPosix('rebinds the session source after device renumbering without failing auto startup', async () => {
     const rootDir = realpathSync(mkdtempSync(join(tmpdir(), 'xiaok-chat-device-rebind-')));

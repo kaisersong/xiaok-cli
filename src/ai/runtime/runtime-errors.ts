@@ -43,7 +43,7 @@ export function normalizeRuntimeError(error: unknown): RuntimeErrorShape {
   }
   const modelFailure = getModelFailure(error);
   if (modelFailure?.category === 'context_length') {
-    return { code: 'model_failed', message: formatModelFailure(modelFailure) + '。请缩短当前输入或开启新会话。', retryable: false };
+    return { code: 'model_failed', message: formatModelFailure(modelFailure) + '。上下文包含对话、系统提示和工具定义。可缩短输入、压缩对话、减少启用的插件，或切换到上下文更大的模型。', retryable: false };
   }
   if (errorCode === 'MODEL_RECOVERY_EXHAUSTED') return { code: 'model_failed', message: formatModelRecoveryExhaustion(modelFailure), retryable: false };
   if (modelFailure && errorCode !== 'OPENAI_PROVIDER_STREAM_ERROR' && errorCode !== MODEL_TEXT_REPETITION_CODE) {
