@@ -57,6 +57,7 @@ const ARTIFACT_KINDS = new Set<ArtifactKind>(['pptx', 'pdf', 'docx', 'xlsx', 'ht
 const THREAD_DRAFT_STORAGE_PREFIX = 'xiaok.threadDraft.';
 const HISTORY_PAGE_SIZE = 20;
 const LEGACY_INITIAL_PAGE_SIZE = 4;
+const LATEST_HISTORY_TIMEOUT_MS = 5000;
 // Renderer-session cache of replayed first-page messages.
 const paintedThreadHistory = new Map<string, {
   thread: ThreadRecord;
@@ -1449,6 +1450,7 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
     let loadedSource: DisplaySource | null = null;
     let initialViewFrame: number | undefined;
     let initialViewTimer: ReturnType<typeof setTimeout> | undefined;
+    let cancelLatestRecovery: (() => void) | undefined;
     const initialization = { scope: renderScope, promise: Promise.resolve(), succeeded: false };
     initializationRef.current = initialization;
 
@@ -1577,8 +1579,31 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
           }
         };
 
-        const latest = latestId ? await recoverTurn(latestId, loadCurrent, false) : undefined;
+        let recoveryTimedOut = false;
+        const latest = latestId ? await new Promise<Awaited<ReturnType<typeof recoverTurn>>>(resolve => {
+          let pending = true;
+          const finish = (turn?: Awaited<ReturnType<typeof recoverTurn>>) => {
+            if (!pending) return;
+            pending = false;
+            clearTimeout(deadline);
+            cancelLatestRecovery = undefined;
+            resolve(turn);
+          };
+          const deadline = setTimeout(() => {
+            recoveryTimedOut = true;
+            finish();
+          }, LATEST_HISTORY_TIMEOUT_MS);
+          cancelLatestRecovery = finish;
+          void recoverTurn(latestId, () => pending && loadCurrent(), false).then(finish);
+        }) : undefined;
         if (!loadCurrent()) return;
+        if (recoveryTimedOut && latestId) {
+          // A missing live snapshot cannot safely be treated as an idle conversation.
+          if (threadData.status !== 'idle' || refreshing || initialPrompt) {
+            throw new Error('latest_history_timeout');
+          }
+          missingTaskIds.push(latestId);
+        }
         const lastSnapshot = latest?.snapshot;
         if (isAssistantThread(taskId)) {
           setAssistantCheckpointScope(lastSnapshot?.context?.skipped.some(item => item.reason === 'unsettled') ? renderScope : null);
@@ -1712,6 +1737,7 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
     return () => {
       // Invalidate in-flight async operations from this effect run
       mountGenRef.current++;
+      cancelLatestRecovery?.();
       if (initialViewFrame !== undefined) window.cancelAnimationFrame(initialViewFrame);
       if (initialViewTimer !== undefined) clearTimeout(initialViewTimer);
       currentLoadIdRef.current = null;

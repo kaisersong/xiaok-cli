@@ -203,3 +203,45 @@ it('shows history-unavailable and unlocks compose when the latest recovery rejec
     expect(screen.getByTestId('chat-compose')).toHaveAttribute('data-ready', 'yes');
   });
 });
+
+it('keeps an idle conversation usable when latest recovery stalls and ignores its late reply', async () => {
+  vi.useFakeTimers();
+  try {
+    const latest = deferred<ReturnType<typeof recovery>>();
+    api.getThread.mockResolvedValue(record('idle-stall', ['idle-older', 'idle-latest']));
+    api.recoverTask.mockImplementation(id => id === 'idle-latest' ? latest.promise : Promise.resolve(recovery(id)));
+    open('idle-stall');
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByTestId('chat-compose')).toHaveAttribute('data-ready', 'no');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(screen.getByTestId('chat-compose')).toHaveAttribute('data-ready', 'yes');
+    expect(screen.getByText(zh.chatShell.historyUnavailable('idle-latest'))).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getByText('idle-older')).toBeVisible();
+
+    await act(async () => latest.resolve(recovery('idle-latest', 'running')));
+    expect(api.subscribeTask).not.toHaveBeenCalled();
+    expect(screen.getByText(zh.chatShell.historyUnavailable('idle-latest'))).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('requires an explicit retry when recovery stalls for a running conversation', async () => {
+  vi.useFakeTimers();
+  try {
+    api.getThread.mockResolvedValue({ ...record('active-stall', ['active-latest']), status: 'running' });
+    api.recoverTask.mockReturnValueOnce(new Promise(() => {}));
+    open('active-stall');
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(screen.getByRole('alert')).toHaveTextContent(zh.chatShell.threadLoadFailed);
+    expect(api.subscribeTask).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: zh.chatShell.reloadThread }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText('active-latest')).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
