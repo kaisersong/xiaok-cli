@@ -461,7 +461,7 @@ describe('ChatShell narration formatting through production handlers', () => {
     mockSubscribeTask.mockImplementation((...args: unknown[]) => { deliver = args[1] as typeof deliver; return () => {}; });
     render(<MemoryRouter initialEntries={['/t/thread-A']}><LocaleProvider><Routes><Route path="/t/:taskId" element={<ChatShell />} /></Routes></LocaleProvider></MemoryRouter>);
     await waitFor(() => expect(deliver).toBeDefined());
-    if (mode === 'live') await act(async () => narration.forEach(deliver));
+    if (mode === 'live') await act(async () => narration.forEach(event => deliver(event)));
     await waitFor(() => expect(screen.getByTestId('narration-output').textContent).toBe('下载（~1GB）完成。\n\n构建10~20分钟。'));
     await act(async () => deliver({ type: 'task_cancelled', eventId: 'n6', partialText: '下载（~1GB）完成。构建10~20分钟。' }));
     expect(screen.getByTestId('narration-output').textContent).toBe('下载（~1GB）完成。\n\n构建10~20分钟。');

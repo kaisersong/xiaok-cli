@@ -374,7 +374,7 @@ describe('ChatShell draft prompt navigation state', () => {
     await waitFor(() => expect(handler).toBeTypeOf('function'));
     await act(async () => handler({ type: 'result', result: { summary: '收到，已核实并落实到项目里。', artifacts: [{ artifactId: 'proof', kind: 'text', title: 'proof.md', filePath: '/tmp/proof.md' }] } }));
     if (title) expect(mockUpdateThreadTitle).not.toHaveBeenCalled();
-    else expect(mockUpdateThreadTitle).toHaveBeenCalledWith('thread-title', '创建项目分析金蝶自研模型');
+    else await waitFor(() => expect(mockUpdateThreadTitle).toHaveBeenCalledWith('thread-title', '创建项目分析金蝶自研模型'));
     expect(mockUpdateThreadTitle).not.toHaveBeenCalledWith('thread-title', expect.stringContaining('收到'));
     view.unmount();
   });
@@ -1459,8 +1459,7 @@ it('recovers a blocked assistant submission into a new protected conversation wi
     <Route path="/t/:taskId" element={<Destination />} />
   </Routes></LocaleProvider></MemoryRouter>);
 
-  await screen.findByLabelText('chat-input');
-  fireEvent.click(screen.getByRole('button', { name: 'submit-now' }));
+  await clickWhenComposable('submit-now');
   const recover = await screen.findByRole('button', { name: 'recover-assistant' });
   expect(screen.getByTestId('chat-messages')).not.toHaveTextContent('触发提交');
   expect(mockUpdateThreadTaskId).not.toHaveBeenCalled();
@@ -1483,8 +1482,7 @@ it('does not offer recovery when the task was created before a later UI error', 
   render(<MemoryRouter initialEntries={['/assistant']}><LocaleProvider>
     <ChatShell threadId={ASSISTANT_CHAT_THREAD} hideObservationControls />
   </LocaleProvider></MemoryRouter>);
-  await screen.findByLabelText('chat-input');
-  fireEvent.click(screen.getByRole('button', { name: 'submit-now' }));
+  await clickWhenComposable('submit-now');
   await waitFor(() => expect(screen.getByTestId('chat-messages')).toHaveTextContent('blocked_unsettled'));
   expect(screen.queryByRole('button', { name: 'recover-assistant' })).toBeNull();
   expect(mockSubmitUserTask).toHaveBeenCalledTimes(1);
@@ -1500,6 +1498,7 @@ it('uses the explicit assistant thread on /assistant and applies draft requests 
  expect(mockGetThread).toHaveBeenCalledTimes(reads);expect(mockSubmitUserTask).not.toHaveBeenCalled();
  await clickWhenComposable('submit-now');await waitFor(()=>expect(mockSubmitUserTask).toHaveBeenCalledWith(expect.objectContaining({action:'submit_new',gestureId:expect.any(String),input:expect.objectContaining({context:{threadId:'assistant-dedicated'}})})));
  expect(mockUpdateThreadTaskId).toHaveBeenCalledWith('assistant-dedicated','task-assistant-first');
+ await waitFor(()=>expect(next).toBeTypeOf('function'));
  await act(async()=>next({type:'result',result:{summary:'第一条回复',artifacts:[]}}));
  mockSubmitUserTask.mockResolvedValue({taskId:'task-assistant-followup'});await clickWhenComposable('submit-now');
  await waitFor(()=>expect(mockSubmitUserTask).toHaveBeenLastCalledWith(expect.objectContaining({action:'submit_new',gestureId:expect.any(String),input:expect.objectContaining({context:{threadId:'assistant-dedicated',taskIds:['task-assistant-first']}})})));
