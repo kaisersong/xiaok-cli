@@ -98,7 +98,7 @@ describe('detectImageProtocol', () => {
   });
 
   it('detects the kitty family terminals by TERM_PROGRAM', () => {
-    for (const program of ['kitty', 'ghostty', 'WezTerm', 'WarpTerminal']) {
+    for (const program of ['kitty', 'ghostty', 'WezTerm', 'WarpTerminal', 'herdr']) {
       expect(detectImageProtocol({ TERM_PROGRAM: program }, true)).toBe('kitty');
     }
   });
