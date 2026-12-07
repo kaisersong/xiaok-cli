@@ -20,7 +20,8 @@ function getClipboardCommands() {
     deleteFile: string;
   }> = {
     darwin: {
-      checkImage: `osascript -e 'the clipboard as «class PNGf»'`,
+      // Keep the image bytes off stdout so large PNGs cannot overflow execSync's buffer.
+      checkImage: `osascript -e 'set png_data to (the clipboard as «class PNGf»)' -e 'return true'`,
       saveImage: `osascript -e 'set png_data to (the clipboard as «class PNGf»)' -e 'set fp to open for access POSIX file "${screenshotPath}" with write permission' -e 'write png_data to fp' -e 'close access fp'`,
       deleteFile: `rm -f "${screenshotPath}"`,
     },
