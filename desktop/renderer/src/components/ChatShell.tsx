@@ -110,8 +110,30 @@ function normalizeArtifactKind(kind: string): ArtifactKind {
   return ARTIFACT_KINDS.has(kind as ArtifactKind) ? kind as ArtifactKind : 'other';
 }
 
+// Older write events used the tool argument as their display path. The paired
+// executor fact identifies the actual file without resolving relative paths in the renderer.
+function artifactDisplayPath(artifactId: string, filePath: string | undefined, events: DesktopTaskEvent[]): string | undefined {
+  if (!filePath || isAbsoluteFilePath(filePath) || !artifactId.startsWith('artifact_')) return filePath;
+  const invocationId = artifactId.slice('artifact_'.length);
+  const calls = events.filter(event => event.type === 'canvas_tool_call').filter(event => event.toolUseId === invocationId);
+  const facts = events.filter(event => event.type === 'goal_tool_fact').filter(event => event.invocationId === invocationId);
+  const outcomes = events.filter(event => event.type === 'goal_tool_finished').filter(event => event.invocationId === invocationId);
+  const [call] = calls;
+  const [fact] = facts;
+  const [outcome] = outcomes;
+  const path = fact?.normalizedFilePaths?.[0];
+  if (calls.length === 1 && call.toolName === 'write' && (call.input as { file_path?: unknown } | null)?.file_path === filePath
+    && facts.length === 1 && fact.toolName === call.toolName && fact.factKind === 'file_mutation'
+    && fact.normalizedFilePaths?.length === 1 && isAbsoluteFilePath(path)
+    && outcomes.length === 1 && outcome.toolName === call.toolName && outcome.ok) {
+    return path;
+  }
+  return filePath;
+}
+
 function artifactSummaryFromEvent(
   event: Extract<DesktopTaskEvent, { type: 'artifact_recorded' }>,
+  events: DesktopTaskEvent[],
   sourceTaskId?: string,
 ): ArtifactSummary {
   return {
@@ -121,19 +143,20 @@ function artifactSummaryFromEvent(
     title: event.label,
     createdAt: event.turnId,
     previewAvailable: event.previewAvailable,
-    filePath: event.filePath,
+    filePath: artifactDisplayPath(event.artifactId, event.filePath, events),
     mimeType: event.mimeType,
     creator: event.creator ?? 'agent',
   };
 }
 
-function bindArtifactsToSourceTask(result: TaskResult, sourceTaskId?: string): TaskResult {
+function bindArtifactsToSourceTask(result: TaskResult, events: DesktopTaskEvent[], sourceTaskId?: string): TaskResult {
   if (!sourceTaskId || result.artifacts.length === 0) return result;
   return {
     ...result,
     artifacts: result.artifacts.map((artifact) => ({
       ...artifact,
       sourceTaskId: artifact.sourceTaskId ?? sourceTaskId,
+      filePath: artifactDisplayPath(artifact.artifactId, artifact.filePath, events),
     })),
   };
 }
@@ -278,8 +301,10 @@ async function createGoalAwareTaskWithRetry<T>(action: () => Promise<T>): Promis
   }
 }
 
-export function ChatShell({ threadId, emptyContent, conversationHeader, assistantContent, assistantHasMessages, assistantMessages, assistantFocusKey, onAssistantFocusHandled, draftRequest, hideObservationControls }: {
+export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyContent, conversationHeader, assistantContent, assistantHasMessages, assistantMessages, assistantFocusKey, onAssistantFocusHandled, draftRequest, hideObservationControls: hideObservationControlsOverride }: {
   threadId?: string;
+  initialThread?: ThreadRecord;
+  onInitialViewReady?: () => void;
   emptyContent?: React.ReactNode;
   conversationHeader?: React.ReactNode;
   assistantContent?: React.ReactNode;
@@ -292,7 +317,12 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
 } = {}) {
   const { taskId: routeTaskId } = useParams<{ taskId: string }>();
   const taskId = threadId ?? routeTaskId;
+  const initialThreadRef = useRef(initialThread);
+  const hideObservationControls = hideObservationControlsOverride || isAssistantThread(taskId);
   const renderScope = useMemo<DisplayScope>(() => ({ taskId, attachmentObservers: new Set<() => void>() }), [taskId]);
+  const [assistantRecoveryScope, setAssistantRecoveryScope] = useState<DisplayScope | null>(null);
+  const [assistantCheckpointScope, setAssistantCheckpointScope] = useState<DisplayScope | null>(null);
+  const assistantRecoveryNavigation = useRef<DisplayScope | null>(null);
   const liveRenderScope = useRef<typeof renderScope | null>(renderScope);
   const admissionPending = useRef<typeof renderScope | null>(null);
   useLayoutEffect(() => {
@@ -444,10 +474,11 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
   const titleLockedRef = useRef(false);
   const lastLiveErrorRef = useRef<{ taskKey: string; rawMessage: string } | null>(null);
   // Read prompt state from navigation (WelcomePage initial submit or project help draft)
-  const state = location.state as { initialPrompt?: string; initialFiles?: DisplayFileRef[]; draftPrompt?: string; createGoal?: boolean } | undefined;
+  const state = location.state as { initialPrompt?: string; initialFiles?: DisplayFileRef[]; draftPrompt?: string; createGoal?: boolean; assistantRecoveryDraft?: boolean } | undefined;
   const initialPrompt = state?.initialPrompt;
   const initialFiles = state?.initialFiles;
   const draftPrompt = state?.draftPrompt;
+  const assistantRecoveryDraft = state?.assistantRecoveryDraft === true && isAssistantThread(taskId);
 
   useEffect(() => {
     if (draftRequest) setPrompt(draftRequest.text);
@@ -588,7 +619,7 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
         break;
       }
       case 'artifact_recorded': {
-        const artifact = artifactSummaryFromEvent(event, sourceTaskId);
+        const artifact = artifactSummaryFromEvent(event, currentTaskEventsRef.current, sourceTaskId);
         if (isInlineUiArtifact(artifact)) {
           const key = inlineUiKey(artifact);
           source.inlineUiArtifacts ??= new Set();
@@ -612,10 +643,10 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
       }
       case 'result': {
         setMessages(settleChatProgress);
-        const r = bindArtifactsToSourceTask((event as { type: 'result'; result: TaskResult }).result, sourceTaskId);
+        const r = bindArtifactsToSourceTask((event as { type: 'result'; result: TaskResult }).result, currentTaskEventsRef.current, sourceTaskId);
         const recordedArtifacts = currentTaskEventsRef.current
           .filter((e): e is Extract<DesktopTaskEvent, { type: 'artifact_recorded' }> => e.type === 'artifact_recorded')
-          .map((recordedEvent) => artifactSummaryFromEvent(recordedEvent, sourceTaskId));
+          .map((recordedEvent) => artifactSummaryFromEvent(recordedEvent, currentTaskEventsRef.current, sourceTaskId));
         const resultWithArtifacts = projectNarrationSummary(mergeTaskResultArtifacts(r, recordedArtifacts), streamRef.current, currentTaskEventsRef.current, source.inlineUiNarrationCommitted);
         const hasGeneratedFiles = currentTaskEventsRef.current.some(
           e => (e.type === 'canvas_tool_call' && (e as { toolName: string }).toolName === 'Write'
@@ -1128,7 +1159,7 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
           continue;
         }
         if (ev.type === 'artifact_recorded') {
-          const artifact = artifactSummaryFromEvent(ev, snapshot.taskId);
+          const artifact = artifactSummaryFromEvent(ev, snapshot.events, snapshot.taskId);
           replayArtifacts.push(artifact);
           const key = inlineUiKey(artifact);
           if (isInlineUiArtifact(artifact) && !inlineKeys.has(key)) {
@@ -1251,7 +1282,7 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
           }
         } else if (ev.type === 'result') {
           if (lastProgress?.stage !== 'completed' && lastProgress?.stage !== 'failed') lastProgress = null;
-          const r = bindArtifactsToSourceTask((ev as { result: TaskResult }).result, snapshot.taskId);
+          const r = bindArtifactsToSourceTask((ev as { result: TaskResult }).result, snapshot.events, snapshot.taskId);
           const resultWithArtifacts = projectNarrationSummary(mergeTaskResultArtifacts(r, replayArtifacts), accumulated, snapshot.events, committedNarration);
           const assistantContent = accumulated || resultWithArtifacts.summary;
           if (assistantContent) {
@@ -1290,14 +1321,14 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
     return { msgs, result: lastResult, events: replayEvents, toolStepsMsgId: replayToolMsgId };
   }, [t]);
 
-  const loadOlderHistory = useCallback(async () => {
+  const loadOlderHistory = useCallback(async (initialRemainder?: number) => {
     const page = olderHistoryRef.current;
     if (page.loading || !page.remaining.length) return;
     page.loading = true;
     const gen = mountGenRef.current;
     const current = () => mountGenRef.current === gen && liveRenderScope.current === renderScope && olderHistoryRef.current === page;
     setOlderHistory({ remaining: page.remaining.length, loading: true, error: '' });
-    const ids = page.remaining.slice(-HISTORY_PAGE_SIZE);
+    const ids = page.remaining.slice(-(initialRemainder ?? HISTORY_PAGE_SIZE));
     const olderMessages: ChatMessage[] = [];
     const olderEvents: DesktopTaskEvent[] = [];
     let hasArchive = false;
@@ -1307,7 +1338,8 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
       try {
         const storedThread = threadRef.current;
         const { snapshot, presentation, archive } = await recoverForDisplay(api, id, undefined, current,
-          storedThread?.coverage === 'unclaimed' || !!storedThread?.legacyTaskIds?.includes(id));
+          storedThread?.coverage === 'unclaimed' || !!storedThread?.legacyTaskIds?.includes(id),
+          storedThread?.coverage === 'complete' && storedThread.taskIds.includes(id) ? storedThread.id : undefined);
         if (!current()) return;
         if (archive) {
           hasArchive = true;
@@ -1322,7 +1354,7 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
     }
     if (!current()) return;
     page.loading = false;
-    if (!missing.length) {
+    if (!missing.length || initialRemainder !== undefined) {
       if (hasArchive) setLocalArchivePresent(true);
       page.remaining = page.remaining.slice(0, -ids.length);
       allEventsRef.current = [...olderEvents, ...allEventsRef.current];
@@ -1379,6 +1411,8 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
     const loadCurrent = () => mountGenRef.current === gen && liveRenderScope.current === renderScope
       && goalAttemptRef.current === capturedIntent && displaySourceRef.current === capturedSource;
     let loadedSource: DisplaySource | null = null;
+    let olderHistoryFrame: number | undefined;
+    let olderHistoryTimer: ReturnType<typeof setTimeout> | undefined;
     const initialization = { scope: renderScope, promise: Promise.resolve(), succeeded: false };
     initializationRef.current = initialization;
 
@@ -1415,7 +1449,7 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
     setActionError(null);
     const storedDraft = readStoredThreadDraft(taskId);
     const refreshing = historyRefresh?.scope === renderScope && historyRefresh.attempt === capturedIntent;
-    if (!refreshing) setPrompt(draftPrompt || '');
+    if (!refreshing) setPrompt(assistantRecoveryDraft ? '' : draftPrompt || '');
 
     // If we have an initialPrompt from WelcomePage, pre-populate
     if (initialPrompt && !refreshing) {
@@ -1427,9 +1461,12 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
       setStatus('running');
     }
 
-    initialization.promise = api.getThread(taskId).then(async (threadData) => {
+    const firstThread = initialThreadRef.current;
+    const threadLoad = firstThread?.id === taskId ? Promise.resolve(firstThread) : api.getThread(taskId);
+    initialization.promise = threadLoad.then(async (threadData) => {
       // Check if this is still the current load (prevent race condition)
       if (!loadCurrent()) return;
+      initialThreadRef.current = undefined;
 
       if (threadData) {
         titleLockedRef.current = Boolean(threadData.title?.trim());
@@ -1459,13 +1496,27 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
         let lastSnapshot: TaskSnapshot | undefined;
         const missingTaskIds: string[] = [];
         const initialPageSize = threadData.coverage === 'unclaimed' ? LEGACY_INITIAL_PAGE_SIZE : HISTORY_PAGE_SIZE;
-        for (const tid of allTaskIds.slice(-initialPageSize)) {
-          // Check again after each async operation
+        // A normal open needs the current task immediately. History links and
+        // refreshes still restore the entire initial page before selecting a target.
+        const progressive = !initialPrompt && !refreshing && !location.search && allTaskIds.length > 1;
+        const firstPageSize = progressive ? 1 : initialPageSize;
+        const visibleTaskIds = allTaskIds.slice(-firstPageSize);
+        const readHistory = (id: string) => recoverForDisplay(api, id,
+          allTaskIds.length === 1 ? threadData.title ?? undefined : undefined, loadCurrent,
+          threadData.coverage === 'unclaimed' || Boolean(threadData.legacyTaskIds?.includes(id)),
+          threadData.coverage === 'complete' && threadData.status !== 'running' && threadData.taskIds.includes(id) ? threadData.id : undefined);
+        const batchSize = isAssistantThread(taskId) ? 4 : 1;
+        let batch: PromiseSettledResult<Awaited<ReturnType<typeof readHistory>>>[] = [];
+        for (const [index, tid] of visibleTaskIds.entries()) {
           if (!loadCurrent()) return;
-
+          const batchIndex = index % batchSize;
+          if (batchIndex === 0) {
+            batch = await Promise.allSettled(visibleTaskIds.slice(index, index + batchSize).map(readHistory));
+          }
           try {
-            const { snapshot, presentation, recoveredFromTaskId,archive } = await recoverForDisplay(api, tid,
-              allTaskIds.length === 1 ? threadData.title ?? undefined : undefined, loadCurrent,threadData.coverage==='unclaimed'||!!threadData.legacyTaskIds?.includes(tid));
+            const loaded = batch[batchIndex];
+            if (loaded.status === 'rejected') throw loaded.reason;
+            const { snapshot, presentation, recoveredFromTaskId, archive } = loaded.value;
             if (!loadCurrent()) return;
             if(archive){
               setLocalArchivePresent(true);
@@ -1525,12 +1576,15 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
 
         // Final check before setting any state
         if (!loadCurrent()) return;
+        if (isAssistantThread(taskId)) {
+          setAssistantCheckpointScope(lastSnapshot?.context?.skipped.some(item => item.reason === 'unsettled') ? renderScope : null);
+        }
 
         if (missingTaskIds.length) allMessages.push({ id: 'history-unavailable', role: 'assistant', content: t.chatShell.historyUnavailable(missingTaskIds.join(', ')) });
 
         // Now set all state atomically after final check
         setThread(threadData);
-        olderHistoryRef.current.remaining = allTaskIds.slice(0, -initialPageSize);
+        olderHistoryRef.current.remaining = allTaskIds.slice(0, -firstPageSize);
         setOlderHistory({ remaining: olderHistoryRef.current.remaining.length, loading: false, error: '' });
         threadRef.current = threadData;
         if (allMessages.length > 0) {
@@ -1550,7 +1604,7 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
             questions:restoredQuestions,executionScope: lastSnapshot?.executionScope, eventCount: lastSnapshot?.events.length ?? 0,
             terminalSeen: refreshing || lastSnapshot?.status === 'completed' || lastSnapshot?.status === 'failed' || lastSnapshot?.status === 'cancelled', streamEnded: refreshing };
           const artifacts = (lastSnapshot?.events ?? []).flatMap(event => event.type === 'artifact_recorded'
-            ? [artifactSummaryFromEvent(event, lastTaskIdForSub!)] : []).filter(isInlineUiArtifact);
+            ? [artifactSummaryFromEvent(event, lastSnapshot?.events ?? [], lastTaskIdForSub)] : []).filter(isInlineUiArtifact);
           loadedSource.inlineUiArtifacts = new Set(artifacts.map(inlineUiKey));
           loadedSource.inlineUiNarrationCommitted = artifacts.length > 0 && allMessages.some(message => message.id.startsWith(`inline-prefix:${lastTaskIdForSub}:`));
         }
@@ -1576,6 +1630,15 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
           promoteSource(loadedSource, null, false);
         }
         initialization.succeeded = true;
+        if (progressive || onInitialViewReady) {
+          olderHistoryFrame = window.requestAnimationFrame(() => {
+            olderHistoryTimer = setTimeout(() => {
+              if (mountGenRef.current !== gen || liveRenderScope.current !== renderScope) return;
+              onInitialViewReady?.();
+              if (progressive) void loadOlderHistory(initialPageSize - 1);
+            }, 0);
+          });
+        }
       } else {
         const empty: ThreadRecord = {
           id: taskId,
@@ -1592,7 +1655,9 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
         };
         threadRef.current = empty;
         setThread(empty);
+        if (assistantRecoveryDraft && draftPrompt) setPrompt(draftPrompt);
         initialization.succeeded = true;
+        onInitialViewReady?.();
       }
     }).catch((err) => {
       if (loadCurrent()) {
@@ -1604,10 +1669,12 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
     return () => {
       // Invalidate in-flight async operations from this effect run
       mountGenRef.current++;
+      if (olderHistoryFrame !== undefined) window.cancelAnimationFrame(olderHistoryFrame);
+      if (olderHistoryTimer !== undefined) clearTimeout(olderHistoryTimer);
       currentLoadIdRef.current = null;
       loadedSource?.release?.();
     };
-  }, [taskId, initialPrompt, initialFiles, draftPrompt, handleEvent, historyRefresh, replaySnapshot, promoteSource, renderScope, retainObserver, loadRevision]);
+  }, [taskId, initialPrompt, initialFiles, draftPrompt, assistantRecoveryDraft, handleEvent, historyRefresh, replaySnapshot, promoteSource, renderScope, retainObserver, loadRevision, location.search, loadOlderHistory, onInitialViewReady]);
 
   const queuePrompt = useCallback((text: string, files: Array<{ filePath: string; name: string }> = []) => {
     const trimmed = text.trim();
@@ -1711,6 +1778,7 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
     }
     if (!taskId || admissionPending.current === renderScope) return false;
     setActionError(null);
+    setAssistantRecoveryScope(null);
     if (observationDraft && files?.length) {
       // Reuse the ordinary task error message position; no Goal panel is required.
       setMessages(previous => [...previous, {
@@ -1782,10 +1850,11 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
       ...(contextTaskIds.length > 0 ? { taskIds: contextTaskIds } : {}),
     };
 
+    let awaitingUserTaskAdmission = false;
     try {
       // Send prompt plus thread task references; main rebuilds model history from persisted snapshots.
       let newTaskId: string;
-      if (observationDraft && intent === 'composer') {
+      if (!hideObservationControls && observationDraft && intent === 'composer') {
         const draftId=observationDraft;setObservationDraft(null);
         newTaskId=(await api.createObservationTask({draftId,prompt:text,threadId:thread?.id??taskId})).taskId;
       } else {
@@ -1794,7 +1863,9 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
         const wire:UserTaskSubmissionInput={action:'submit_new',gestureId:crypto.randomUUID(),input:files?.length
           ?{kind:'files',prompt:text,filePaths:files.map(file=>file.filePath),context:submitContext}
           :{kind:'materials',prompt:text,materials:[],context:submitContext}};
+        awaitingUserTaskAdmission = true;
         newTaskId=(await createGoalAwareTaskWithRetry(()=>api.submitUserTask(wire))).taskId;
+        awaitingUserTaskAdmission = false;
       }
       if (!current()) return false;
 
@@ -1821,17 +1892,27 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
         threadRef.current = record;
         setThread(record);
       }).catch(() => {});
-      if(taskId===ASSISTANT_CHAT_THREAD){
+      if(isAssistantThread(taskId)){
         // Main's task creation time is the shared live/replay timeline anchor.
         // Metadata failure leaves an un-timed pending turn; never invent now().
         void api.recoverTask(newTaskId).then(({snapshot})=>{
-          if(liveRenderScope.current!==renderScope||snapshot?.taskId!==newTaskId||!Number.isFinite(snapshot.createdAt))return;
-          setMessages(previous=>previous.map(message=>message.id===userMsg.id?{...message,createdAt:snapshot.createdAt}:message));
+          if(!current()||snapshot?.taskId!==newTaskId)return;
+          setAssistantCheckpointScope(snapshot.context?.skipped.some(item => item.reason === 'unsettled') ? renderScope : null);
+          if(taskId===ASSISTANT_CHAT_THREAD&&Number.isFinite(snapshot.createdAt)){
+            setMessages(previous=>previous.map(message=>message.id===userMsg.id?{...message,createdAt:snapshot.createdAt}:message));
+          }
         }).catch(()=>{});
       }
     } catch (e) {
       if (!current()) return false;
       const errorCode=e instanceof Error?e.message:String(e);
+      if (awaitingUserTaskAdmission && intent === 'composer' && isAssistantThread(taskId)
+        && (errorCode === 'blocked_unsettled' || errorCode === "Error invoking remote method 'desktop:submitUserTask': Error: blocked_unsettled")) {
+        setMessages(previous => previous.filter(message => message.id !== userMsg.id));
+        setAssistantRecoveryScope(renderScope);
+        setStatus('idle');
+        return false;
+      }
       const submissionMessage=errorCode.includes('user_submission_conflict')?t.chatShell.submissionConflict
         :errorCode.includes('user_submission_not_prepared')?t.chatShell.submissionNotPrepared
         :/user_submission_(?:reconciliation_required|write_unconfirmed|record_invalid|prepared_unverified|prepared_mismatch|prepared_changed|result_invalid|storage_changed|lock_unconfirmed|revision_exhausted)/.test(errorCode)?t.chatShell.submissionReconciliationRequired:undefined;
@@ -1846,6 +1927,31 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
       return false;
     } finally {
       if (admissionPending.current === renderScope) admissionPending.current = null;
+    }
+  };
+
+  const recoverAssistantChat = async (text: string, files: Array<{ filePath: string; name: string }>) => {
+    if (assistantRecoveryScope !== renderScope || assistantRecoveryNavigation.current === renderScope
+      || liveRenderScope.current !== renderScope || admissionPending.current === renderScope) return;
+    assistantRecoveryNavigation.current = renderScope;
+    const submissionAttempt = goalAttemptRef.current;
+    // Main already owns the assistant-work namespace and creates its canonical
+    // conversation on first submission. This opens a draft, with no submission.
+    const next = crypto.randomUUID().replace(/^[a-f0-9]{8}/, 'a0c22222');
+    try {
+      if (await api.getThread(next)) throw Error('assistant_recovery_thread_exists');
+      if (liveRenderScope.current !== renderScope || admissionPending.current === renderScope
+        || goalAttemptRef.current !== submissionAttempt) return;
+      const draft = { draftPrompt: text, initialFiles: files };
+      navigate(location.pathname + location.search, {
+        replace: true,
+        state: { ...state, ...draft, assistantRecoveryDraft: false },
+      });
+      navigate(`/t/${next}`, { state: { ...draft, assistantRecoveryDraft: true } });
+    } catch {
+      if (liveRenderScope.current === renderScope) setActionError(t.chatShell.threadLoadFailed);
+    } finally {
+      if (assistantRecoveryNavigation.current === renderScope) assistantRecoveryNavigation.current = null;
     }
   };
 
@@ -2314,7 +2420,8 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
       )}
       <ChatView
         localCommands={hideObservationControls ? undefined : [{name: 'observation', description: t.observation.commandHint}]}
-        inputAccessory={!hideObservationControls ? <ObservationControls key={taskId} ref={observationCommands} draftId={observationDraft} onDraft={setObservationDraft} taskId={thread?.currentTaskId ?? undefined} running={status==='running'} activityRevision={currentTaskEventsRef.current.length} /> : undefined}
+        inputAccessory={!hideObservationControls ? <ObservationControls key={taskId} ref={observationCommands} draftId={observationDraft} onDraft={setObservationDraft} taskId={thread?.currentTaskId ?? undefined} running={status==='running'} activityRevision={currentTaskEventsRef.current.length} />
+          : assistantCheckpointScope === renderScope ? <p role="note" className="text-xs text-[var(--c-text-secondary)]">{t.chatShell.assistantHistoryCheckpoint}</p> : undefined}
         emptyContent={emptyContent !== undefined ? emptyContent : (
           !isAssistantThread(taskId) && thread.coverage === 'complete' && thread.taskIds.length === 0 &&
           !thread.currentTaskId && !thread.legacyTaskIds?.length && assistantTimeline.length === 0 && status === 'idle'
@@ -2355,6 +2462,7 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
         prompt={prompt}
         onPromptChange={setPrompt}
         onSubmit={handleSubmit}
+        onRecoverAssistantChat={assistantRecoveryScope === renderScope ? recoverAssistantChat : undefined}
         onQueue={queuePrompt}
         queuedText={queuedPrompt?.text ?? null}
         inputError={queueFailure?.scope===renderScope?queueFailure.message:null}
@@ -2364,7 +2472,8 @@ export function ChatShell({ threadId, emptyContent, conversationHeader, assistan
         onComputerUseAction={handleComputerUseAction}
         onComputerUseDismiss={handleComputerUseDismiss}
         canvasOpen={canvasVisible}
-        initialFiles={!initialPrompt && initialFiles ? initialFiles.map(f => ({ filePath: f.filePath || '', name: f.name || f.originalName || '', isImage: false })) : undefined}
+        initialFiles={!initialPrompt && initialFiles && (!assistantRecoveryDraft || (!thread.currentTaskId && thread.taskIds.length === 0))
+          ? initialFiles.map(f => ({ filePath: f.filePath || '', name: f.name || f.originalName || '', isImage: false })) : undefined}
         onToggleCanvas={() => {
           if (canvasVisible) setCanvasOpen(false);
           else { setCanvasOpen(true); setCanvasPreviewModeRequest(previous => ({ ...previous, id: previous.id + 1 })); }
