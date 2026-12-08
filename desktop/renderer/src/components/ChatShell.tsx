@@ -379,10 +379,12 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
   const [threadScope, setThreadScope] = useState<DisplayScope | null>(null);
   const [completeFirstPage, setCompleteFirstPage] = useState<{ run: () => Promise<void> } | null>(null);
   const initializationRef = useRef<{ scope: DisplayScope; promise: Promise<void>; succeeded: boolean } | null>(null);
+  // Mirror initialization/subscription readiness in state so compose gates re-render.
+  const [composeReadyScope, setComposeReadyScope] = useState<DisplayScope | null>(null);
   // Wait for the bound task before choosing its execution-state subscription.
   // Native Codex events already arrive through the standard task stream.
   const multiAgent = useMultiAgentConnection(taskId, agentHistory?.threadId === taskId ? agentHistory?.groupId : undefined,
-    initializationRef.current?.scope === renderScope && initializationRef.current.succeeded
+    composeReadyScope === renderScope
     && !!thread && thread.id === taskId && thread.coverage!=='unclaimed' && !thread.currentTaskId?.startsWith('task_codex_'));
   const [repetitionStopped, setRepetitionStopped] = useState(false);
   const repetitionRequestRef = useRef<{ text: string; files?: Array<{ filePath: string; name: string }> } | null>(null);
@@ -1459,9 +1461,11 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
     const refreshing = historyRefresh?.scope === renderScope && historyRefresh.attempt === capturedIntent;
     if (refreshing) paintedThreadHistory.delete(taskId);
     const entry = paintedThreadHistory.get(taskId);
+    // Keep cache metadata for post-auth reuse only; never paint body before Main authorizes.
     const cached = entry && (entry.earlier.length || entry.latest.length) ? entry : undefined;
     setThreadScope(renderScope);
     setCompleteFirstPage(null);
+    setComposeReadyScope(null);
     allEventsRef.current = [];
     currentTaskEventsRef.current = [];
     toolStepsMsgIdRef.current = null;
@@ -1477,7 +1481,8 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
     setStreamingText('');
     clearUiPreviews();
     setResult(null);
-    setMessages(cached ? [...cached.earlier, ...cached.latest] : []);
+    // Skeleton first: historical body waits for current authorization.
+    setMessages([]);
     olderHistoryRef.current = { remaining: [], loading: false };
     setOlderHistory({ remaining: 0, loading: false, error: '' });
     repetitionRequestRef.current = null;
@@ -1486,7 +1491,7 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
     setCurrentQuestion(null);
     setInterruptedTask(null);
     // Keep a stub on screen so a leftover fullscreen loader is dropped before getThread.
-    threadRef.current = cached?.thread ?? (threadRef.current?.id === taskId ? threadRef.current : pendingThread(taskId));
+    threadRef.current = threadRef.current?.id === taskId ? threadRef.current : pendingThread(taskId);
     setThread(threadRef.current);
     setStatus('idle');
     setLoadError(null);
@@ -1496,7 +1501,7 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
     if (!refreshing) setPrompt(assistantRecoveryDraft ? '' : draftPrompt || '');
 
     // If we have an initialPrompt from WelcomePage, pre-populate
-    if (initialPrompt && !refreshing && !cached) {
+    if (initialPrompt && !refreshing) {
       setMessages([{
         id: `msg-initial-user`,
         role: 'user',
@@ -1597,12 +1602,10 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
           void recoverTurn(latestId, () => pending && loadCurrent(), false).then(finish);
         }) : undefined;
         if (!loadCurrent()) return;
-        if (recoveryTimedOut && latestId) {
-          // A missing live snapshot cannot safely be treated as an idle conversation.
-          if (threadData.status !== 'idle' || refreshing || initialPrompt) {
-            throw new Error('latest_history_timeout');
-          }
-          missingTaskIds.push(latestId);
+        // Latest task status unknown: refuse idle compose until Main confirms; reload is offered.
+        const latestRecovered = Boolean(latest?.snapshot || (latest?.messages && latest.messages.length > 0));
+        if (latestId && !latestRecovered) {
+          throw new Error(recoveryTimedOut ? 'latest_history_timeout' : 'latest_history_unavailable');
         }
         const lastSnapshot = latest?.snapshot;
         if (isAssistantThread(taskId)) {
@@ -1662,6 +1665,7 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
           promoteSource(loadedSource, null, false);
         }
         initialization.succeeded = true;
+        setComposeReadyScope(renderScope);
         if (onInitialViewReady) {
           initialViewFrame = window.requestAnimationFrame(() => {
             initialViewTimer = setTimeout(() => {
@@ -1724,11 +1728,13 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
         setThread(empty);
         if (assistantRecoveryDraft && draftPrompt) setPrompt(draftPrompt);
         initialization.succeeded = true;
+        setComposeReadyScope(renderScope);
         onInitialViewReady?.();
       }
     }).catch((err) => {
       if (loadCurrent()) {
         paintedThreadHistory.delete(taskId);
+        setComposeReadyScope(null);
         setLoadError(t.chatShell.threadLoadFailed);
         setStatus('failed');
       }
@@ -1839,8 +1845,8 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
     return()=>{live=false;generation++;unsubscribe();window.removeEventListener('focus',refreshCurrent);if(retryTimer)clearTimeout(retryTimer);if(durableQueueRefresh.current===refresh)durableQueueRefresh.current=async()=>{};durableQueueRows.current=[];};
   },[taskId,renderScope,beginGoalAttempt,t.contextContinuity.queueUnknown,t.contextContinuity.queueAuthorizationChanged,t.contextContinuity.queuePreparationFailed,t.contextContinuity.queueInputUnavailable,t.chatShell.taskCreateFailed]);
 
-  const canCompose = initializationRef.current?.scope === renderScope && initializationRef.current.succeeded
-    || displaySourceRef.current?.scope === renderScope && unsubRef.current !== null;
+  // State-backed gate: ref-only reads do not schedule a re-render after async init.
+  const canCompose = composeReadyScope === renderScope;
   const handleSubmit = async (text: string, files?: Array<{ filePath: string; name: string }>, intent: 'composer' | 'interrupted_choice' = 'composer') => {
     if (intent === 'composer' && !hideObservationControls && text.trim().split(/\s+/)[0] === '/observation') {
       if (files?.length) return false;
