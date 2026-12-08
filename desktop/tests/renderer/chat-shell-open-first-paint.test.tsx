@@ -160,10 +160,20 @@ it('prepends the completed first page without overwriting live results', async (
 it('isolates a late result from the previous thread and reopens cached messages immediately', async () => {
   const late = deferred<ReturnType<typeof recovery>>();
   const reopen = deferred<ReturnType<typeof record>>();
+  const reopenLatest = deferred<ReturnType<typeof recovery>>();
+  let bRecoverCalls = 0;
   api.getThread.mockResolvedValueOnce(record('cached-b', ['b-turn']))
     .mockResolvedValueOnce(record('thread-a', ['a-older', 'a-turn']))
     .mockReturnValueOnce(reopen.promise);
-  api.recoverTask.mockImplementation(async id => id === 'a-older' ? late.promise : recovery(id));
+  api.recoverTask.mockImplementation(async id => {
+    if (id === 'a-older') return late.promise;
+    if (id === 'b-turn') {
+      bRecoverCalls += 1;
+      // Second open: hold recover so cache paint must win before recover returns.
+      if (bRecoverCalls > 1) return reopenLatest.promise;
+    }
+    return recovery(id);
+  });
   open('cached-b', ['thread-a', 'cached-b']);
   await screen.findByText('b-turn');
 
@@ -173,10 +183,15 @@ it('isolates a late result from the previous thread and reopens cached messages 
   await waitFor(() => expect(api.recoverTask).toHaveBeenCalledWith('a-older', undefined));
 
   fireEvent.click(screen.getByRole('button', { name: 'Open cached-b' }));
+  // Gate: cached body must not paint before Main authorizes getThread.
+  expect(screen.queryByText('b-turn')).toBeNull();
+  await act(async () => reopen.resolve(record('cached-b', ['b-turn'])));
+  // After auth, before latest recover: session cache must paint immediately.
   expect(screen.getByText('b-turn')).toBeVisible();
   expect(screen.queryByText('a-turn')).toBeNull();
   expect(screen.queryByRole('region', { name: 'thread-a' })).toBeNull();
   expect(screen.queryByText(zh.chatShell.threadLoading)).toBeNull();
+  await act(async () => reopenLatest.resolve(recovery('b-turn')));
   await act(async () => late.resolve(recovery('a-older')));
   expect(screen.queryByText('a-older')).toBeNull();
   expect(screen.getByText('b-turn')).toBeVisible();
@@ -192,19 +207,19 @@ it('keeps the error and reload flow when getThread fails', async () => {
   expect(screen.queryByText(zh.chatShell.threadLoadFailed)).toBeNull();
 });
 
-it('shows history-unavailable and unlocks compose when the latest recovery rejects', async () => {
+it('keeps compose closed and offers reload when the latest recovery rejects', async () => {
   api.getThread.mockResolvedValue(record('reject-latest', ['broken-turn']));
   api.recoverTask.mockRejectedValue(new Error('recover failed'));
   open('reject-latest');
 
-  expect(await screen.findByText(zh.chatShell.historyUnavailable('broken-turn'))).toBeVisible();
+  expect(await screen.findByRole('alert')).toHaveTextContent(zh.chatShell.threadLoadFailed);
+  expect(screen.getByRole('button', { name: zh.chatShell.reloadThread })).toBeVisible();
   expect(screen.queryByText(zh.chatShell.threadLoading)).toBeNull();
-  await waitFor(() => {
-    expect(screen.getByTestId('chat-compose')).toHaveAttribute('data-ready', 'yes');
-  });
+  // Error screen replaces ChatView — compose stays unavailable until reload succeeds.
+  expect(screen.queryByTestId('chat-compose')).toBeNull();
 });
 
-it('keeps an idle conversation usable when latest recovery stalls and ignores its late reply', async () => {
+it('requires reload when latest recovery stalls on an idle conversation and ignores its late reply', async () => {
   vi.useFakeTimers();
   try {
     const latest = deferred<ReturnType<typeof recovery>>();
@@ -215,14 +230,14 @@ it('keeps an idle conversation usable when latest recovery stalls and ignores it
     expect(screen.getByTestId('chat-compose')).toHaveAttribute('data-ready', 'no');
 
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-    expect(screen.getByTestId('chat-compose')).toHaveAttribute('data-ready', 'yes');
-    expect(screen.getByText(zh.chatShell.historyUnavailable('idle-latest'))).toBeVisible();
-    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-    expect(screen.getByText('idle-older')).toBeVisible();
+    expect(screen.getByRole('alert')).toHaveTextContent(zh.chatShell.threadLoadFailed);
+    expect(screen.getByRole('button', { name: zh.chatShell.reloadThread })).toBeVisible();
+    expect(screen.queryByTestId('chat-compose')).toBeNull();
+    expect(api.subscribeTask).not.toHaveBeenCalled();
 
     await act(async () => latest.resolve(recovery('idle-latest', 'running')));
     expect(api.subscribeTask).not.toHaveBeenCalled();
-    expect(screen.getByText(zh.chatShell.historyUnavailable('idle-latest'))).toBeVisible();
+    expect(screen.getByRole('alert')).toHaveTextContent(zh.chatShell.threadLoadFailed);
   } finally {
     vi.useRealTimers();
   }

@@ -397,7 +397,11 @@ describe('ChatShell draft prompt navigation state', () => {
     render(<MemoryRouter initialEntries={['/t/thread-missing']}><LocaleProvider>
       <Routes><Route path="/t/:taskId" element={<ChatShell />} /></Routes>
     </LocaleProvider></MemoryRouter>);
-    expect(await screen.findByText(/历史任务记录暂时无法读取/)).toBeInTheDocument();
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent('暂时无法打开此对话');
+    expect(notice).toHaveTextContent('请重新加载，或返回任务列表后再打开。');
+    expect(screen.getByRole('button', { name: '重新加载对话' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '返回任务列表' })).toBeInTheDocument();
     expect(mockSubmitUserTask).not.toHaveBeenCalled();
   });
 

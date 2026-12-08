@@ -39,6 +39,7 @@ import { isRepetitionStopEvent, sanitizeUserFacingErrorMessage } from '../lib/er
 import { parseScheduledTaskPromptDisplay } from '../lib/scheduled-task-prompt-display';
 import { recoverForDisplay } from '../lib/recover-for-display';
 import { conversationOpenAt } from '../lib/conversation-open';
+import { recordChatOpenPathPerf } from '../lib/chat-open-path-perf';
 import { ScheduledRunHistory } from './ScheduledRunHistory';
 import type { TaskPublicPresentation } from '../../../shared/task-history';
 import { fileBasename, isAbsoluteFilePath, toFileUrl } from '../lib/file-path';
@@ -1443,6 +1444,12 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
 
     // Increment mount generation to cancel any in-flight async from prior effect run
     const gen = ++mountGenRef.current;
+    const openPathStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    recordChatOpenPathPerf('desktop_chat_open_path_start', 0, {
+      taskId,
+      openRequest: openRequest ?? null,
+      gen,
+    });
     const capturedIntent = goalAttemptRef.current;
     const capturedSource = displaySourceRef.current;
     const loadScopeCurrent = () => mountGenRef.current === gen && liveRenderScope.current === renderScope
@@ -1545,6 +1552,21 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
         const matchingCache = cached?.pageIds.length === pageIds.length && pageIds.every((id, index) => id === cached.pageIds[index])
           ? cached : undefined;
         const cachedEarlier = matchingCache?.earlier ?? [];
+        recordChatOpenPathPerf('desktop_chat_open_get_thread', typeof performance !== 'undefined' ? performance.now() - openPathStartedAt : 0, {
+          taskId,
+          cacheHit: Boolean(matchingCache),
+          pageSize: pageIds.length,
+        });
+        // Authorized by Main (getThread resolved): paint session cache before latest recover.
+        // Must stay after authorization — never paint cached body before this point.
+        if (matchingCache && (matchingCache.earlier.length || matchingCache.latest.length) && !initialPrompt && !refreshing) {
+          setMessages([...matchingCache.earlier, ...matchingCache.latest]);
+          recordChatOpenPathPerf('desktop_chat_open_cache_first_paint', typeof performance !== 'undefined' ? performance.now() - openPathStartedAt : 0, {
+            taskId,
+            earlierCount: matchingCache.earlier.length,
+            latestCount: matchingCache.latest.length,
+          });
+        }
         const missingTaskIds: string[] = [];
         const unavailableMessage = (): ChatMessage => ({
           id: 'history-unavailable', role: 'assistant', content: t.chatShell.historyUnavailable(missingTaskIds.join(', ')),
