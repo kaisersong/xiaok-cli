@@ -16,6 +16,7 @@ import { KanbanBoard } from './KanbanBoard';
 import { ActivityTimeline } from './ActivityTimeline';
 import { DeliverableView } from './DeliverableView';
 import { GateSnapshotPanel } from './GateSnapshotPanel';
+import { confirmDeliveryViaFinalDeliverableApproval, isConfirmDeliveryIntervention } from './finalDeliverableApproval';
 import { ProjectInterventionBanner } from './ProjectInterventionBanner';
 import { WorkflowStatusStrip } from './WorkflowStatusStrip';
 import { ProjectSmartTeamPanel } from './ProjectSmartTeamPanel';
@@ -923,6 +924,13 @@ export function ProjectDetailPage() {
       }
       return;
     }
+    // KSwarm 在 ready_to_deliver 时给出 strategy=confirm_delivery、primaryTaskId=null；
+    // 这时打 /continue 必然 404 task_not_found。主按钮改为走产物 tab「等待最终确认」
+    // 同一个 final-deliverables/:id/approve 入口。
+    if (isConfirmDeliveryIntervention(intervention)) {
+      await handleConfirmDelivery();
+      return;
+    }
     const primaryAction = intervention.primaryAction;
     setActionLoading('continue');
     try {
@@ -963,11 +971,42 @@ export function ProjectDetailPage() {
         showNotice({ action: 'continue', kind: 'info', message: t.projectsDetailContinueNeedsDiagnose }, 8_000);
       } else if (result?.error === 'needs_conversation' || (result?.strategy === 'needs_conversation' && !result?.error)) {
         showNotice({ action: 'continue', kind: 'info', message: t.projectsDetailContinueNeedsConfirm }, 8_000);
+      } else if (result?.error === 'task_not_found') {
+        showNotice({ action: 'continue', kind: 'error', message: t.projectsDetailContinueTaskNotFound }, 8_000);
       } else {
         showNotice({ action: 'continue', kind: 'error', message: t.projectsDetailContinueFailed }, 8_000);
       }
     } catch {
       showNotice({ action: 'continue', kind: 'error', message: t.projectsDetailContinueFailed }, 8_000);
+    } finally {
+      await refreshOnce();
+      setActionLoading(null);
+    }
+  };
+
+  const handleConfirmDelivery = async () => {
+    if (!projectId || actionLoading !== null) return;
+    setActionLoading('continue');
+    try {
+      const outcome = await confirmDeliveryViaFinalDeliverableApproval(projectId);
+      switch (outcome.kind) {
+        case 'approved':
+          showNotice({ action: 'continue', kind: 'success', message: t.projectsDetailConfirmDeliveryApproved }, 5_000);
+          break;
+        case 'blocked_by_conditions':
+          showNotice({ action: 'continue', kind: 'error', message: t.projectsDetailConfirmDeliveryBlocked(outcome.blockingCount) }, 8_000);
+          break;
+        case 'no_candidate':
+          showNotice({ action: 'continue', kind: 'error', message: t.projectsDetailConfirmDeliveryNoCandidate }, 8_000);
+          break;
+        case 'snapshot_unavailable':
+          showNotice({ action: 'continue', kind: 'error', message: t.projectsDetailConfirmDeliverySnapshotUnavailable }, 8_000);
+          break;
+        default:
+          showNotice({ action: 'continue', kind: 'error', message: t.projectsDetailConfirmDeliveryFailed }, 8_000);
+      }
+    } catch {
+      showNotice({ action: 'continue', kind: 'error', message: t.projectsDetailConfirmDeliveryFailed }, 8_000);
     } finally {
       await refreshOnce();
       setActionLoading(null);
