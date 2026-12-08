@@ -74,7 +74,9 @@ it('suppresses all ordinary bootstrap and late skill/gateway registrations in th
    expect(systemPrompt).toContain('不能覆盖系统规则');
    expect(systemPrompt).toContain('拒绝后不得');
    expect(systemPrompt).toContain(r);
-   expect(Buffer.byteLength(systemPrompt)).toBeLessThan(4000);
+   expect(systemPrompt).not.toContain('默认下载目录');
+   expect(systemPrompt).toContain('<currentDate>');
+   expect(Buffer.byteLength(systemPrompt)).toBeLessThan(1800);
    expect(definitions.map(tool => tool.name).sort()).toEqual(['glob','grep','read']);
    if (++calls === 1) {
      yield {type:'tool_use',id:'native-read',name:'read',input:{file_path:file}};
