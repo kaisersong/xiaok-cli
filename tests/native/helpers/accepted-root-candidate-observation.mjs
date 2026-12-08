@@ -9,7 +9,8 @@ import ts from 'typescript';
 // Equivalence: handoff/desktop-history-candidate-source-equivalence.json; prior pin retained there.
 // Reviewed local archive wiring; both observed target functions are byte-identical to dd510154.
 // GLM catalog filtering changes the model snapshot. Both observed candidate functions remain byte-identical.
-export const ORIGINAL_SERVICES_CANDIDATE_SOURCE_SHA256='66c12f59009ac7e8b13ae989086db6a3cb3cdd4ce579ed75d91d3f83e507f449';
+// Reviewed 1.6.11 integrate: assistant readonly continuation / GLM catalog; both observed candidate functions remain byte-identical to 66c12f59.
+export const ORIGINAL_SERVICES_CANDIDATE_SOURCE_SHA256='9be601dca8626960d9f4ac17193d858f281c1c3884f1f0d1766a46e7b34db6b4';
 const alias='__fixedOriginalCandidateObservation';
 const targets=[['runKSwarmHandoffTask','kswarm_direct'],['runWorkspaceProjectTask','room_project']];
 function prefix(url){

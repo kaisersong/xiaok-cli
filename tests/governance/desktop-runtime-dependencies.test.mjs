@@ -126,12 +126,12 @@ function materialize(rev) {
   return findDesktopRuntimeDependencyViolations(dir).violations;
 }
 
-test('890c6504 left only main-process packages in desktop dependencies', () => {
-  assert.deepEqual(materialize('890c6504').map((violation) => violation.name), []);
+test('890c6504ad802e06792d38910b09773b62964dd2 left only main-process packages in desktop dependencies', () => {
+  assert.deepEqual(materialize('890c6504ad802e06792d38910b09773b62964dd2').map((violation) => violation.name), []);
 });
 
-test('0c6c0632 put @tanstack/react-query back into dependencies for a renderer import', () => {
-  const violations = materialize('0c6c0632');
+test('0c6c0632f644b218bb99647bcb85c55ae628d9c4 put @tanstack/react-query back into dependencies for a renderer import', () => {
+  const violations = materialize('0c6c0632f644b218bb99647bcb85c55ae628d9c4');
   const hit = violations.find((violation) => violation.name === '@tanstack/react-query');
   assert.ok(hit, violations.map((violation) => `${violation.name}:${violation.kind}`).join(','));
   assert.equal(hit.kind, 'renderer-only');
@@ -142,8 +142,8 @@ test('0c6c0632 put @tanstack/react-query back into dependencies for a renderer i
   }
 });
 
-test('e1db0dd4 added renderer packages and an unused package to dependencies', () => {
-  const byName = new Map(materialize('e1db0dd4').map((violation) => [violation.name, violation]));
+test('e1db0dd48c97e51c1b67728318c54be65227dcf4 added renderer packages and an unused package to dependencies', () => {
+  const byName = new Map(materialize('e1db0dd48c97e51c1b67728318c54be65227dcf4').map((violation) => [violation.name, violation]));
   assert.equal(byName.get('clsx')?.kind, 'renderer-only');
   assert.match(byName.get('clsx')?.evidence ?? '', /desktop\/renderer\/src\/lib\/utils\.ts$/);
   assert.equal(byName.get('tailwind-merge')?.kind, 'renderer-only');

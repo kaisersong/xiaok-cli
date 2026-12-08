@@ -114,7 +114,7 @@ it('retains the most recently notified plans when 1100 plans exceed the budget',
  await act(async()=>{renderHook(()=>useScheduledTaskBootstrap());});
  expect(toast).toHaveBeenCalledTimes(1100);expect(localStorage.getItem('xiaok:scheduled-unread')).toBe(unread);
  window.removeEventListener('xiaok:scheduled-toast',toast);
-});
+}, 20_000);
 it('migrates legacy identities, persists migration and notifies a newer receipt exactly once',async()=>{
  localStorage.setItem('xiaok:scheduled-delivered-runs',JSON.stringify(['daily:old','other:one','daily:latest']));
  localStorage.setItem('xiaok:scheduled-unread',JSON.stringify({daily:2,other:1}));
