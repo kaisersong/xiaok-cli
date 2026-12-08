@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - 'src/ui/**'
+      - 'src/utils/clipboard.ts'
       - 'src/build-info.ts'
       - 'src/build-metadata.ts'
       - 'src/utils/version-info.ts'
@@ -133,6 +134,7 @@ jobs:
           .test-dist/tests/ui/owned-chat-fixture.test.js
           .test-dist/tests/ui/input-keyboard-protocol.test.js
           .test-dist/tests/ui/input.test.js
+          .test-dist/tests/ui/macos-clipboard-image.test.js
           .test-dist/tests/ui/mode-selector.test.js
           .test-dist/tests/commands/chat-permission-mode.test.js
           .test-dist/tests/ui/repl-renderer.test.js

@@ -81,4 +81,47 @@ describe('workspace path guard', () => {
       expect(() => assertWorkspacePath(join(ws, 'loop-a', 'x'), ws, 'write')).toThrow();
     });
   });
+
+  describe('relativeToWorkspace checkpoint path closure', () => {
+    it('rejects absolute paths outside the workspace', () => {
+      const ws = mkdtempSync(join(tmpdir(), 'xiaok-ws-rel-'));
+      try {
+        expect(() => assertWorkspacePath('/etc/passwd', ws, 'write', false, undefined, true))
+          .toThrow(/outside workspace/i);
+        expect(() => assertWorkspacePath(join(ws, '..', 'outside.txt'), ws, 'write', false, undefined, true))
+          .toThrow(/outside workspace/i);
+      } finally {
+        rmSync(ws, { recursive: true, force: true });
+      }
+    });
+
+    it('accepts relative and absolute paths that stay inside the workspace', () => {
+      const ws = mkdtempSync(join(tmpdir(), 'xiaok-ws-rel-'));
+      try {
+        mkdirSync(join(ws, 'src'));
+        expect(assertWorkspacePath('src/a.ts', ws, 'write', false, undefined, true))
+          .toBe(join(ws, 'src', 'a.ts'));
+        expect(assertWorkspacePath(join(ws, 'src', 'b.ts'), ws, 'write', false, undefined, true))
+          .toBe(join(ws, 'src', 'b.ts'));
+      } finally {
+        rmSync(ws, { recursive: true, force: true });
+      }
+    });
+
+    it('still rejects in-workspace symlinks that escape when relativeToWorkspace is set', () => {
+      const ws = mkdtempSync(join(tmpdir(), 'xiaok-ws-rel-'));
+      const out = mkdtempSync(join(tmpdir(), 'xiaok-out-rel-'));
+      try {
+        writeFileSync(join(out, 'secret.txt'), 'x');
+        symlinkSync(out, join(ws, 'link'));
+        expect(() => assertWorkspacePath('link/secret.txt', ws, 'write', false, undefined, true))
+          .toThrow(/symlink/i);
+        expect(() => assertWorkspacePath(join(ws, 'link', 'secret.txt'), ws, 'write', false, undefined, true))
+          .toThrow(/symlink/i);
+      } finally {
+        rmSync(ws, { recursive: true, force: true });
+        rmSync(out, { recursive: true, force: true });
+      }
+    });
+  });
 });

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { api } from '../../renderer/src/api/bridge';
+import { api, THREAD_LIST_CHANGED_EVENT } from '../../renderer/src/api/bridge';
 import {ensureAggregatedScheduledThread} from '../../renderer/src/lib/scheduled-task-threads';
 const state = vi.hoisted(() => ({ desktop: null as Record<string, unknown> | null }));
 vi.mock('../../renderer/src/shared/desktop', () => ({ getDesktopApi: () => state.desktop, isDesktop: () => true }));
@@ -30,6 +30,55 @@ it('does not silently fall back to renderer writes when the main owner fails', a
   const open = vi.fn(); vi.stubGlobal('indexedDB', { open });
   state.desktop = { createContextConversation: vi.fn(async () => { throw new Error('storage unavailable'); }) };
   await expect(api.createThread({})).rejects.toThrow('storage unavailable'); expect(open).not.toHaveBeenCalled();
+});
+
+it('reads canonical metadata in one IPC and never falls back after a denial', async () => {
+  const open = vi.fn(() => { throw Error('unexpected browser read'); });
+  vi.stubGlobal('indexedDB', { open });
+  const inspect = vi.fn(), get = vi.fn(async () => conversation);
+  state.desktop = { inspectContextConversations: inspect, getContextConversation: get };
+  expect((await api.getThread(conversation.id))?.id).toBe(conversation.id);
+  expect(inspect).not.toHaveBeenCalled();
+
+  get.mockRejectedValueOnce(Error('not_readable'));
+  await expect(api.getThread(conversation.id)).rejects.toThrow('not_readable');
+  expect(inspect).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
+});
+
+it('rechecks Main when a canonical thread becomes active during an initial miss', async () => {
+  const open = vi.fn(() => { throw Error('unexpected browser read'); });
+  vi.stubGlobal('indexedDB', { open });
+  const get = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(conversation);
+  const inspect = vi.fn(async () => [{ id: conversation.id, state: 'active' }]);
+  state.desktop = { getContextConversation: get, inspectContextConversations: inspect };
+  expect((await api.getThread(conversation.id))?.id).toBe(conversation.id);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(open).not.toHaveBeenCalled();
+});
+
+it('refreshes the sidebar after a conversation change commits', async () => {
+  const notified = vi.fn();
+  const update = vi.fn(async () => conversation);
+  state.desktop = {
+    createContextConversation: vi.fn(async () => conversation),
+    getContextConversation: vi.fn(async () => conversation),
+    updateContextConversation: update,
+  };
+  window.addEventListener(THREAD_LIST_CHANGED_EVENT, notified);
+  try {
+    await api.createThread({ title: 'source' });
+    expect(notified).toHaveBeenCalledTimes(1);
+    update.mockRejectedValueOnce(Error('storage unavailable'));
+    await expect(api.updateThreadTitle(conversation.id, 'edited')).rejects.toThrow('storage unavailable');
+    await expect(api.updateThreadTaskId(conversation.id, 'task_forged')).rejects.toThrow('source_binding_conflict');
+    expect(notified).toHaveBeenCalledTimes(1);
+    await api.updateThreadTitle(conversation.id, 'edited');
+    await api.updateThreadTaskId(conversation.id, 'task_real');
+    expect(notified).toHaveBeenCalledTimes(3);
+  } finally {
+    window.removeEventListener(THREAD_LIST_CHANGED_EVENT, notified);
+  }
 });
 
 it('never revives a claimed conversation from IndexedDB after the main owner tombstones it', async () => {

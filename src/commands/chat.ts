@@ -144,7 +144,7 @@ import { buildChatHelpText } from './registry.js';
 import { createPlatformRuntimeContext } from '../platform/runtime/context.js';
 import { createPlatformRegistryFactory } from '../platform/runtime/registry-factory.js';
 import { extractSandboxAllowedPaths } from '../platform/sandbox/policy.js';
-import { FileTranscriptLogger } from '../ui/transcript.js';
+import { FileTranscriptLogger, TranscriptStorageError } from '../ui/transcript.js';
 import { TranscriptBuffer, recordToolObservation } from '../ui/transcript-buffer.js';
 import { openTranscriptPager, spawnPagerProcess, type TranscriptPagerStatus } from '../ui/transcript-pager.js';
 import { detectImageProtocol, readImageDimensions, renderInlineImageBlock, formatImageFallbackLine } from '../ui/image-renderer.js';
@@ -658,7 +658,15 @@ async function runChat(initialInput: string | undefined, opts: ChatOptions): Pro
     ? 'fork'
     : (opts.takeover ? 'takeover' : (opts.continue || opts.resume ? 'resume' : 'new'));
   setCrashContext({startupPhase:'transcript'});
-  const transcriptLogger = await FileTranscriptLogger.open(sessionId);
+  let transcriptLogger: FileTranscriptLogger;
+  try {
+    transcriptLogger = await FileTranscriptLogger.open(sessionId);
+  } catch (error) {
+    if (!(error instanceof TranscriptStorageError) || error.code !== 'transcript_busy') throw error;
+    writeError('该会话记录正在被另一个 Xiaok 进程或归档操作占用。请退出正在使用该会话的窗口或稍后重试，也可以运行 xiaok chat 开启新会话。');
+    process.exitCode = 1;
+    return;
+  }
   bootstrapCleanup.push(() => transcriptLogger.close());
   const multiAgentProgress = new MultiAgentProgressView();
   const subAgentNotices = new SubAgentNoticeQueue();

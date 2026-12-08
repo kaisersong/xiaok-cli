@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import type { ReactNode } from 'react';
+import { ASSISTANT_CHAT_THREAD, isAssistantThread } from '../../shared/assistant-inbox-contract';
 
 const { mockSubmitUserTask, mockGetThread, mockRecoverTask, mockSubscribeTask, mockUpdateThreadTaskId, mockUpdateThreadTitle, mockAnswerQuestion, mockReadArchive, mockHasArchive } = vi.hoisted(() => ({
   mockReadArchive: vi.fn(),
@@ -49,6 +50,7 @@ vi.mock('../../renderer/src/components/ChatView', () => ({
     onAnswer,
     historyContent,
     emptyContent,
+    onRecoverAssistantChat,
   }: {
     prompt: string;
     currentQuestion?: {questionId:string}|null;
@@ -70,12 +72,14 @@ vi.mock('../../renderer/src/components/ChatView', () => ({
     onAnswer?: (choiceId:string)=>void;
     historyContent?: ReactNode;
     emptyContent?: ReactNode;
+    onRecoverAssistantChat?: (text: string, files: Array<{ filePath: string; name: string }>) => void;
   }) => (
     <div>
       {emptyContent}
       {historyContent}
       <textarea aria-label="chat-input" readOnly value={prompt} />
       <div data-testid="chat-status">{status}</div>
+      <div data-testid="chat-compose" data-ready={onQueue ? 'yes' : 'no'} />
       <div data-testid="current-question">{currentQuestion?.questionId??''}</div>
       <div data-testid="queued-text">{queuedText ?? ''}</div>
       <div data-testid="chat-messages">{messages?.map((message) => (
@@ -101,6 +105,7 @@ vi.mock('../../renderer/src/components/ChatView', () => ({
         <div key={file.filePath}>{file.name}</div>
       ))}</div>
       <button type="button" onClick={() => onSubmit?.('触发提交')}>submit-now</button>
+      {onRecoverAssistantChat && <button type="button" onClick={() => onRecoverAssistantChat('更正稿', [{ filePath: '/tmp/context.md', name: 'context.md' }])}>recover-assistant</button>}
       <button type="button" onClick={() => onSubmit?.('带附件提交', [{ filePath: '/tmp/context.md', name: 'context.md' }])}>submit-files</button>
       <button type="button" onClick={() => onQueue?.('第二条输入')}>queue-second</button>
       <button type="button" onClick={onToggleCanvas}>open-canvas</button>
@@ -150,6 +155,13 @@ afterEach(() => {
   _resetDesktopApiCache();
 });
 
+async function clickWhenComposable(name: string) {
+  await waitFor(() => {
+    expect(screen.getByTestId('chat-compose')).toHaveAttribute('data-ready', 'yes');
+  });
+  fireEvent.click(screen.getByRole('button', { name }));
+}
+
 describe('ChatShell draft prompt navigation state', () => {
   function HistoryNavigation({emptyContent}: {emptyContent?:ReactNode}) {
     const navigate = useNavigate();
@@ -165,6 +177,7 @@ describe('ChatShell draft prompt navigation state', () => {
   function setupEmptyCompleteHistory() {
     mockGetThread.mockResolvedValue({id:'history',title:'Saved entry',status:'idle',mode:'work',createdAt:1,updatedAt:2,currentTaskId:null,taskIds:[],coverage:'complete'});
   }
+
   it('shows an explicit display-only state for a saved empty record and navigates without dispatching',async()=>{
     setupEmptyCompleteHistory();renderHistory();
     expect(await screen.findByText('当前会话暂未显示运行记录。定时任务历史请从“自动化”查看。')).toBeVisible();
@@ -241,10 +254,12 @@ describe('ChatShell draft prompt navigation state', () => {
   }
   it('opens four legacy runs first and retains all seventeen archive answers through earlier pages', async () => {
     const ids=setupLegacyArchiveHistory(17);renderHistory();
-    await screen.findByText('archive legacy_16');
-    expect(mockRecoverTask.mock.calls.map(call=>call[0])).toEqual(ids.slice(-4));
-    expect(mockReadArchive.mock.calls.map(call=>call[0])).toEqual(ids.slice(-4));
-    fireEvent.click(screen.getByRole('button',{name:/加载更早记录/}));
+    const loadEarlier = await screen.findByRole('button', { name: /加载更早记录/ });
+    const firstPage = [ids.at(-1), ...ids.slice(-4, -1)];
+    expect(mockRecoverTask.mock.calls.map(call=>call[0])).toEqual(firstPage);
+    expect(mockReadArchive.mock.calls.map(call=>call[0])).toEqual(firstPage);
+    expect(screen.getByTestId('chat-messages').textContent).toBe(ids.slice(-4).map(id=>`archive ${id}`).join(''));
+    fireEvent.click(loadEarlier);
     await screen.findByText('archive legacy_0');
     expect(screen.getByTestId('chat-messages').textContent).toBe(ids.map(id=>`archive ${id}`).join(''));
     expect(screen.queryByText(/PRIVATE RAW/)).toBeNull();
@@ -253,7 +268,7 @@ describe('ChatShell draft prompt navigation state', () => {
   });
   it('keeps a denied legacy archive page retryable without raw snapshot fallback', async () => {
     const ids=setupLegacyArchiveHistory(25);renderHistory();
-    await screen.findByText('archive legacy_24');
+    await screen.findByRole('button', { name: /加载更早记录/ });
     const read=mockReadArchive.getMockImplementation()!;
     mockReadArchive.mockImplementation(async id=>{if(id==='legacy_2')throw Error('denied');return read(id);});
     fireEvent.click(screen.getByRole('button',{name:/加载更早记录/}));
@@ -271,8 +286,9 @@ describe('ChatShell draft prompt navigation state', () => {
   });
   it('opens the latest 20 runs, then prepends every older page in order without resubscribing the live task', async () => {
     const ids = setupLongHistory(); renderHistory();
-    await screen.findByText('history prompt task_44');
-    expect(mockRecoverTask.mock.calls.map(call => call[0])).toEqual(ids.slice(-20));
+    await screen.findByRole('button', { name: /加载更早记录/ });
+    expect(mockRecoverTask.mock.calls.map(call => call[0])).toEqual([ids.at(-1), ...ids.slice(-20, -1)]);
+    expect(screen.getByTestId('chat-messages').textContent).toBe(ids.slice(-20).map(id => `history prompt ${id}`).join(''));
     expect(mockSubscribeTask).toHaveBeenCalledTimes(1);
     expect(mockSubscribeTask).toHaveBeenLastCalledWith('task_44', expect.any(Function), 0);
     fireEvent.click(screen.getByRole('button', { name: /加载更早记录/ }));
@@ -287,7 +303,7 @@ describe('ChatShell draft prompt navigation state', () => {
     expect(mockSubmitUserTask).not.toHaveBeenCalled();
   });
   it('keeps a failed older page retryable without duplicating the successful records', async () => {
-    setupLongHistory(); renderHistory(); await screen.findByText('history prompt task_44');
+    setupLongHistory(); renderHistory(); await screen.findByRole('button', { name: /加载更早记录/ });
     const recover = mockRecoverTask.getMockImplementation()!;
     mockRecoverTask.mockImplementation(async id => { if (id === 'task_8') throw Error('unreadable'); return recover(id); });
     fireEvent.click(screen.getByRole('button', { name: /加载更早记录/ }));
@@ -311,7 +327,7 @@ describe('ChatShell draft prompt navigation state', () => {
       ];
       return reply;
     });
-    renderHistory(); await screen.findByText('history prompt task_44');
+    renderHistory(); await screen.findByRole('button', { name: /加载更早记录/ });
     fireEvent.click(screen.getByRole('button', { name: /加载更早记录/ }));
     await screen.findByText('history prompt task_5');
     expect(screen.getByTestId('streaming-text')).toHaveTextContent('latest stream');
@@ -320,7 +336,7 @@ describe('ChatShell draft prompt navigation state', () => {
     expect(screen.getByTestId('chat-messages')).toHaveTextContent('older partial output');
   });
   it('discards late older-page replies after navigating and stops reading the old page', async () => {
-    setupLongHistory(); renderHistory(); await screen.findByText('history prompt task_44');
+    setupLongHistory(); renderHistory(); await screen.findByRole('button', { name: /加载更早记录/ });
     const recover = mockRecoverTask.getMockImplementation()!;
     let resolve!: (value: unknown) => void;
     mockRecoverTask.mockImplementation(id => id === 'task_5' ? new Promise(yes => { resolve = yes; }) : recover(id));
@@ -333,7 +349,7 @@ describe('ChatShell draft prompt navigation state', () => {
     expect(screen.getByText('history prompt task_other')).toBeVisible();
   });
   it('keeps live results received during a pending history page and prevents duplicate page reads', async () => {
-    setupLongHistory(); renderHistory(); await screen.findByText('history prompt task_44');
+    setupLongHistory(); renderHistory(); await screen.findByRole('button', { name: /加载更早记录/ });
     const recover = mockRecoverTask.getMockImplementation()!;
     let resolve!: (value: unknown) => void;
     mockRecoverTask.mockImplementation(id => id === 'task_5' ? new Promise(yes => { resolve = yes; }) : recover(id));
@@ -358,7 +374,7 @@ describe('ChatShell draft prompt navigation state', () => {
     await waitFor(() => expect(handler).toBeTypeOf('function'));
     await act(async () => handler({ type: 'result', result: { summary: '收到，已核实并落实到项目里。', artifacts: [{ artifactId: 'proof', kind: 'text', title: 'proof.md', filePath: '/tmp/proof.md' }] } }));
     if (title) expect(mockUpdateThreadTitle).not.toHaveBeenCalled();
-    else expect(mockUpdateThreadTitle).toHaveBeenCalledWith('thread-title', '创建项目分析金蝶自研模型');
+    else await waitFor(() => expect(mockUpdateThreadTitle).toHaveBeenCalledWith('thread-title', '创建项目分析金蝶自研模型'));
     expect(mockUpdateThreadTitle).not.toHaveBeenCalledWith('thread-title', expect.stringContaining('收到'));
     view.unmount();
   });
@@ -720,7 +736,7 @@ describe('ChatShell draft prompt navigation state', () => {
       expect(screen.getByTestId('chat-status')).toHaveTextContent('idle');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'submit-now' }));
+    await clickWhenComposable('submit-now');
 
     await waitFor(() => {
       expect(mockSubmitUserTask).toHaveBeenCalledWith({action:'submit_new',gestureId:expect.any(String),input:{kind:'materials',
@@ -776,7 +792,7 @@ describe('ChatShell draft prompt navigation state', () => {
       expect(screen.getByTestId('chat-status')).toHaveTextContent('idle');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'submit-files' }));
+    await clickWhenComposable('submit-files');
 
     await waitFor(() => {
       expect(mockSubmitUserTask).toHaveBeenCalledWith({action:'submit_new',gestureId:expect.any(String),input:{kind:'files',
@@ -850,7 +866,7 @@ describe('ChatShell draft prompt navigation state', () => {
       expect(screen.getByTestId('chat-messages')).toHaveTextContent('old-turn.md');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'submit-now' }));
+    await clickWhenComposable('submit-now');
 
     await waitFor(() => {
       expect(mockSubmitUserTask).toHaveBeenCalledWith({action:'submit_new',gestureId:expect.any(String),input:{kind:'materials',
@@ -923,7 +939,7 @@ describe('ChatShell draft prompt navigation state', () => {
       expect(screen.getByTestId('chat-messages')).toHaveTextContent('old-turn.md');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'submit-now' }));
+    await clickWhenComposable('submit-now');
 
     await waitFor(() => {
       expect(mockSubscribeTask).toHaveBeenCalledWith('task-new', expect.any(Function));
@@ -1035,7 +1051,7 @@ describe('ChatShell draft prompt navigation state', () => {
       </MemoryRouter>
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: 'submit-now' }));
+    await clickWhenComposable('submit-now');
 
     await waitFor(() => {
       expect(mockSubscribeTask).toHaveBeenCalledWith('task-a2ui-live', expect.any(Function));
@@ -1170,7 +1186,7 @@ describe('ChatShell draft prompt navigation state', () => {
       expect(screen.getByTestId('chat-status')).toHaveTextContent('idle');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'submit-now' }));
+    await clickWhenComposable('submit-now');
 
     await waitFor(() => {
       expect(screen.getByText(/API Key 无效或已过期/)).toBeInTheDocument();
@@ -1184,7 +1200,7 @@ describe('ChatShell draft prompt navigation state', () => {
     mockRecoverTask.mockResolvedValue({snapshot:{taskId:'task_legacy',sessionId:'legacy_epoch',prompt:'old',status:'completed',materials:[],events:[],createdAt:1,updatedAt:2}});
     mockSubmitUserTask.mockRejectedValue(Error('new_task_submission_reached'));
     render(<MemoryRouter initialEntries={['/t/thread-unclaimed']}><LocaleProvider><Routes><Route path="/t/:taskId" element={<ChatShell/>}/></Routes></LocaleProvider></MemoryRouter>);
-    await waitFor(()=>expect(screen.getByTestId('chat-status')).toHaveTextContent('idle'));fireEvent.click(screen.getByRole('button',{name:'submit-now'}));
+    await clickWhenComposable('submit-now');
     if(legacy){expect(await screen.findByRole('alert')).toHaveTextContent('请先核验');expect(mockSubmitUserTask).not.toHaveBeenCalled();}
     else await waitFor(()=>expect(mockSubmitUserTask).toHaveBeenCalledOnce());
   });
@@ -1198,13 +1214,13 @@ describe('ChatShell draft prompt navigation state', () => {
     mockSubmitUserTask.mockResolvedValueOnce({taskId:'task-first'}).mockRejectedValue(Error('second_submission_reached'));
     let handler:((event:any)=>void)|undefined;
     mockSubscribeTask.mockImplementation((_id,callback)=>{handler=callback;return()=>{};});
-    renderHistory();
-    fireEvent.click(await screen.findByRole('button',{name:'submit-now'}));
+    await act(async () => { renderHistory(); });
+    await clickWhenComposable('submit-now');
     await waitFor(()=>expect(mockSubscribeTask).toHaveBeenCalledWith('task-first',expect.any(Function)));
     await waitFor(()=>expect(mockGetThread).toHaveBeenCalledTimes(2));
     act(()=>handler?.({type:'result',result:{summary:'first complete',artifacts:[]}}));
     await waitFor(()=>expect(screen.getByTestId('chat-status')).toHaveTextContent('idle'));
-    fireEvent.click(screen.getByRole('button',{name:'submit-now'}));
+    await clickWhenComposable('submit-now');
     if(coverage==='complete')await waitFor(()=>expect(mockSubmitUserTask).toHaveBeenCalledTimes(2));
     else{expect(await screen.findByRole('alert')).toHaveTextContent('请先核验');expect(mockSubmitUserTask).toHaveBeenCalledOnce();}
   });
@@ -1218,12 +1234,12 @@ describe('ChatShell draft prompt navigation state', () => {
     mockSubmitUserTask.mockResolvedValueOnce({taskId:'task-first'}).mockRejectedValue(Error('other_submission_reached'));
     mockSubscribeTask.mockImplementation(()=>()=>{});
     renderHistory();
-    fireEvent.click(await screen.findByRole('button',{name:'submit-now'}));
+    await clickWhenComposable('submit-now');
     await waitFor(()=>expect(mockGetThread).toHaveBeenCalledTimes(2));
     fireEvent.click(screen.getByRole('button',{name:'switch conversation'}));
     await waitFor(()=>expect(mockGetThread).toHaveBeenCalledWith('other'));
     await act(async()=>finish({...empty,coverage:'complete',currentTaskId:'task-first',taskIds:['task-first']}));
-    fireEvent.click(screen.getByRole('button',{name:'submit-now'}));
+    await clickWhenComposable('submit-now');
     await waitFor(()=>expect(mockSubmitUserTask).toHaveBeenCalledTimes(2));
     expect(mockSubmitUserTask.mock.calls[1][0].input.context).toEqual({threadId:'other'});
   });
@@ -1302,8 +1318,7 @@ describe('ChatShell draft prompt navigation state', () => {
       <Route path="/t/:taskId" element={<ChatShell />} />
     </Routes></LocaleProvider></MemoryRouter>);
     if (mode === 'live') {
-      await waitFor(() => expect(screen.getByTestId('chat-status')).toHaveTextContent('idle'));
-      fireEvent.click(screen.getByRole('button', { name: 'submit-now' }));
+      await clickWhenComposable('submit-now');
       await waitFor(() => expect(handler).toBeTypeOf('function'));
       act(() => {
         handler?.({ type: 'assistant_delta', eventId: 'prefix', delta: '保留的执行前缀。' });
@@ -1349,9 +1364,10 @@ describe('ChatShell draft prompt navigation state', () => {
       </MemoryRouter>
     );
 
-    await waitFor(() => expect(screen.getByTestId('chat-status')).toHaveTextContent('idle'));
-    fireEvent.click(screen.getByRole('button', { name: 'submit-now' }));
-    await waitFor(() => expect(mockSubscribeTask).toHaveBeenCalledWith('task-live-failed', expect.any(Function)));
+    await clickWhenComposable('submit-now');
+    await waitFor(() => {
+      expect(mockSubscribeTask).toHaveBeenCalledWith('task-live-failed', expect.any(Function));
+    });
 
     const failureReason = '429 您已达到每周/每月使用上限，您的限额将在 2026-07-15 14:18:50 重置。';
     act(() => {
@@ -1405,8 +1421,7 @@ describe('ChatShell draft prompt navigation state', () => {
       </MemoryRouter>
     );
 
-    await waitFor(() => expect(screen.getByTestId('chat-status')).toHaveTextContent('idle'));
-    fireEvent.click(screen.getByRole('button', { name: 'submit-now' }));
+    await clickWhenComposable('submit-now');
     await waitFor(() => expect(mockSubscribeTask).toHaveBeenCalled());
 
     act(() => subscribedHandler?.({ type: 'assistant_delta', delta: '第一段' }));
@@ -1429,6 +1444,50 @@ describe('ChatShell draft prompt navigation state', () => {
   });
 });
 
+it('recovers a blocked assistant submission into a new protected conversation with an unsent draft', async () => {
+  mockGetThread.mockImplementation(async id => id === ASSISTANT_CHAT_THREAD
+    ? { id, title: 'Assistant', status: 'idle', mode: 'work', createdAt: 1, updatedAt: 1, currentTaskId: null, taskIds: [] }
+    : null);
+  mockSubmitUserTask.mockRejectedValue(new Error("Error invoking remote method 'desktop:submitUserTask': Error: blocked_unsettled"));
+  function Destination() {
+    const { taskId } = useParams();
+    const { state } = useLocation();
+    return <output data-testid="destination">{JSON.stringify({ taskId, ...state })}</output>;
+  }
+  render(<MemoryRouter initialEntries={['/assistant']}><LocaleProvider><Routes>
+    <Route path="/assistant" element={<ChatShell threadId={ASSISTANT_CHAT_THREAD} hideObservationControls />} />
+    <Route path="/t/:taskId" element={<Destination />} />
+  </Routes></LocaleProvider></MemoryRouter>);
+
+  await clickWhenComposable('submit-now');
+  const recover = await screen.findByRole('button', { name: 'recover-assistant' });
+  expect(screen.getByTestId('chat-messages')).not.toHaveTextContent('触发提交');
+  expect(mockUpdateThreadTaskId).not.toHaveBeenCalled();
+  fireEvent.click(recover);
+  const destination = JSON.parse((await screen.findByTestId('destination')).textContent!);
+  expect(destination.taskId).not.toBe(ASSISTANT_CHAT_THREAD);
+  expect(isAssistantThread(destination.taskId)).toBe(true);
+  expect(destination).toMatchObject({
+    assistantRecoveryDraft: true,
+    draftPrompt: '更正稿',
+    initialFiles: [{ filePath: '/tmp/context.md', name: 'context.md' }],
+  });
+  expect(mockSubmitUserTask).toHaveBeenCalledTimes(1);
+});
+
+it('does not offer recovery when the task was created before a later UI error', async () => {
+  mockGetThread.mockResolvedValue({ id: ASSISTANT_CHAT_THREAD, title: 'Assistant', status: 'idle', mode: 'work', createdAt: 1, updatedAt: 1, currentTaskId: null, taskIds: [] });
+  mockSubmitUserTask.mockResolvedValue({ taskId: 'task_created' });
+  mockUpdateThreadTaskId.mockRejectedValueOnce(new Error('blocked_unsettled'));
+  render(<MemoryRouter initialEntries={['/assistant']}><LocaleProvider>
+    <ChatShell threadId={ASSISTANT_CHAT_THREAD} hideObservationControls />
+  </LocaleProvider></MemoryRouter>);
+  await clickWhenComposable('submit-now');
+  await waitFor(() => expect(screen.getByTestId('chat-messages')).toHaveTextContent('blocked_unsettled'));
+  expect(screen.queryByRole('button', { name: 'recover-assistant' })).toBeNull();
+  expect(mockSubmitUserTask).toHaveBeenCalledTimes(1);
+});
+
 it('uses the explicit assistant thread on /assistant and applies draft requests without recovering again or starting execution', async () => {
  mockSubmitUserTask.mockResolvedValue({taskId:'task-assistant-first'});mockUpdateThreadTaskId.mockResolvedValue(undefined);
  let next!:(event:unknown)=>void;mockSubscribeTask.mockImplementation((_id,handler)=>{next=handler;return ()=>{};});
@@ -1437,10 +1496,11 @@ it('uses the explicit assistant thread on /assistant and applies draft requests 
  const view=render(ui()); await screen.findByLabelText('chat-input'); expect(mockGetThread).toHaveBeenCalledWith('assistant-dedicated');
  const reads=mockGetThread.mock.calls.length;view.rerender(ui({id:1,text:'请继续跟进日程'}));await waitFor(()=>expect(screen.getByLabelText('chat-input')).toHaveValue('请继续跟进日程'));
  expect(mockGetThread).toHaveBeenCalledTimes(reads);expect(mockSubmitUserTask).not.toHaveBeenCalled();
- fireEvent.click(screen.getByRole('button',{name:'submit-now'}));await waitFor(()=>expect(mockSubmitUserTask).toHaveBeenCalledWith(expect.objectContaining({action:'submit_new',gestureId:expect.any(String),input:expect.objectContaining({context:{threadId:'assistant-dedicated'}})})));
+ await clickWhenComposable('submit-now');await waitFor(()=>expect(mockSubmitUserTask).toHaveBeenCalledWith(expect.objectContaining({action:'submit_new',gestureId:expect.any(String),input:expect.objectContaining({context:{threadId:'assistant-dedicated'}})})));
  expect(mockUpdateThreadTaskId).toHaveBeenCalledWith('assistant-dedicated','task-assistant-first');
+ await waitFor(()=>expect(next).toBeTypeOf('function'));
  await act(async()=>next({type:'result',result:{summary:'第一条回复',artifacts:[]}}));
- mockSubmitUserTask.mockResolvedValue({taskId:'task-assistant-followup'});fireEvent.click(screen.getByRole('button',{name:'submit-now'}));
+ mockSubmitUserTask.mockResolvedValue({taskId:'task-assistant-followup'});await clickWhenComposable('submit-now');
  await waitFor(()=>expect(mockSubmitUserTask).toHaveBeenLastCalledWith(expect.objectContaining({action:'submit_new',gestureId:expect.any(String),input:expect.objectContaining({context:{threadId:'assistant-dedicated',taskIds:['task-assistant-first']}})})));
 });
 

@@ -11,7 +11,7 @@ const CELL_PIXEL_HEIGHT = 18;
 const DEFAULT_MAX_ROWS = 12;
 const DEFAULT_MAX_COLS = 40;
 const KITTY_CHUNK_BYTES = 4096;
-const KITTY_FAMILY = new Set(['kitty', 'ghostty', 'wezterm', 'warpterminal']);
+const KITTY_FAMILY = new Set(['kitty', 'ghostty', 'wezterm', 'warpterminal', 'herdr']);
 // First 40 entries of Kitty's gen/rowcolumn-diacritics.txt (protocol order).
 const PLACEHOLDER_DIACRITICS = [
   0x0305, 0x030d, 0x030e, 0x0310, 0x0312, 0x033d, 0x033e, 0x033f,

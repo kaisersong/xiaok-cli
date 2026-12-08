@@ -94,6 +94,11 @@ declare global {
 const DB_NAME = 'xiaok-desktop';
 const DB_VERSION = 1;
 const THREADS_STORE = 'threads';
+export const THREAD_LIST_CHANGED_EVENT = 'xiaok:thread-list-changed';
+
+function notifyThreadListChanged(): void {
+  window.dispatchEvent(new Event(THREAD_LIST_CHANGED_EVENT));
+}
 
 function timestampToIso(value: number): string {
   return Number.isFinite(value) ? new Date(value).toISOString() : new Date(0).toISOString();
@@ -286,7 +291,11 @@ export const api = {
   // ---------------------
   async createThread(input: { title?: string }): Promise<ThreadRecord> {
     const owner = getDesktopApi();
-    if (owner?.createContextConversation) return withThreadCompatibility(await owner.createContextConversation({ operationId: crypto.randomUUID(), ...input }));
+    if (owner?.createContextConversation) {
+      const thread = await owner.createContextConversation({ operationId: crypto.randomUUID(), ...input });
+      notifyThreadListChanged();
+      return withThreadCompatibility(thread);
+    }
     const now = Date.now();
     const thread: ThreadRecord = {
       id: crypto.randomUUID(),
@@ -302,13 +311,16 @@ export const api = {
       taskIds: [],
     };
     await withStore('readwrite', (store) => store.add(thread));
+    notifyThreadListChanged();
     return withThreadCompatibility(thread);
   },
 
   async ensureAssistantWorkThread(input: {id:string;title:string;taskId:string}): Promise<ThreadRecord> {
     if(!/^a0c22222-[a-f0-9-]+$/.test(input.id))throw Error('assistant_invalid_thread');
     await mutateStoredThread(input.id,existing=>{if(existing?.deletionPending)throw Error('thread_deletion_pending');const now=Date.now();return existing?{...existing,currentTaskId:input.taskId,taskIds:existing.taskIds.includes(input.taskId)?existing.taskIds:[...existing.taskIds,input.taskId],updatedAt:now}:{id:input.id,title:input.title,status:'idle',mode:'work',createdAt:now,updatedAt:now,starred:false,gtdBucket:'inbox',pinnedAt:null,currentTaskId:input.taskId,taskIds:[input.taskId]};});
-    const thread=await api.getThread(input.id);if(!thread)throw Error('thread_not_found');return thread;
+    const thread=await api.getThread(input.id);if(!thread)throw Error('thread_not_found');
+    notifyThreadListChanged();
+    return thread;
   },
 
   async ensureAssistantThread(title: string): Promise<ThreadRecord> {
@@ -328,16 +340,26 @@ export const api = {
 
   async getThread(id: string): Promise<ThreadRecord | null> {
     const owner = getDesktopApi();
-    const state = await inspectThreadState(id); if (state === 'deleted') return null; if (state === 'blocked') throw new Error('not_readable');
-    if (owner?.getContextConversation) { const record = await owner.getContextConversation({ conversationId: id }); if (record) {
+    let record = await owner?.getContextConversation?.({ conversationId: id });
+    if (!record) {
+      const state = await inspectThreadState(id);
+      if (state === 'deleted') return null;
+      if (state === 'blocked') throw new Error('not_readable');
+      if (state === 'active' && owner?.getContextConversation) {
+        record = await owner.getContextConversation({ conversationId: id });
+        if (!record) throw new Error('continuity_unavailable');
+      }
+    }
+    if (record) {
       const candidates: string[] = []; let offset: number | undefined;
-      if (record.coverage === 'partial' && owner.getLegacyThreadMetadata) do {
+      if (record.coverage === 'partial' && owner?.getLegacyThreadMetadata) do {
         const page = await owner.getLegacyThreadMetadata({ legacyThreadId: id, offset, limit: 100 });
         if (!page) break;
         candidates.push(...page.taskIds); if (page.nextOffset !== undefined && page.nextOffset <= (offset ?? 0)) throw new Error('invalid_cursor'); offset = page.nextOffset;
       } while (offset !== undefined);
-      return withThreadCompatibility({ ...record, legacyTaskIds: [...new Set(candidates)].filter(taskId => !record.taskIds.includes(taskId)) });
-    } }
+      const canonicalIds = new Set(record.taskIds);
+      return withThreadCompatibility({ ...record, legacyTaskIds: [...new Set(candidates)].filter(taskId => !canonicalIds.has(taskId)) });
+    }
     const result = await withStore('readonly', (store) => store.get(id));
     if (!result) return null;
     return withThreadCompatibility({
@@ -382,11 +404,15 @@ export const api = {
   async updateThreadTitle(id: string, title: string): Promise<void> {
     const state = await inspectThreadState(id); if (state === 'deleted' || state === 'blocked') throw new Error('not_readable');
     const owner = getDesktopApi();
-    if (owner?.getContextConversation && await owner.getContextConversation({ conversationId: id })) { await owner.updateContextConversation({ conversationId: id, patch: { title } }); return; }
-    await mutateStoredThread(id, thread => {
-      if (!thread) throw new Error('thread_not_found');
-      return { ...withoutThreadCompatibility(thread), title, updatedAt: Date.now() };
-    });
+    if (owner?.getContextConversation && await owner.getContextConversation({ conversationId: id })) {
+      await owner.updateContextConversation({ conversationId: id, patch: { title } });
+    } else {
+      await mutateStoredThread(id, thread => {
+        if (!thread) throw new Error('thread_not_found');
+        return { ...withoutThreadCompatibility(thread), title, updatedAt: Date.now() };
+      });
+    }
+    notifyThreadListChanged();
   },
 
   async updateThreadSidebarState(
@@ -413,15 +439,19 @@ export const api = {
   async updateThreadTaskId(id: string, taskId: string): Promise<void> {
     const state = await inspectThreadState(id); if (state === 'deleted' || state === 'blocked') throw new Error('not_readable');
     const owner = getDesktopApi();
-    if (owner?.getContextConversation) { const record = await owner.getContextConversation({ conversationId: id }); if (record) {
-      if (!record.taskIds.includes(taskId)) throw new Error('source_binding_conflict'); return;
-    } }
+    const record = await owner?.getContextConversation?.({ conversationId: id });
+    if (record) {
+      if (!record.taskIds.includes(taskId)) throw new Error('source_binding_conflict');
+      notifyThreadListChanged();
+      return;
+    }
     await mutateStoredThread(id, thread => {
       if (!thread) throw new Error('thread_not_found');
       if (thread.deletionPending && (!(thread.taskIds ?? []).includes(taskId) || thread.currentTaskId !== taskId)) throw new Error('thread_deletion_pending');
       return { ...withoutThreadCompatibility(thread), currentTaskId: taskId,
         taskIds: [...new Set([...(thread.taskIds ?? []), taskId])], updatedAt: Date.now() };
     });
+    notifyThreadListChanged();
   },
 
   async deleteThread(id: string): Promise<void> {
@@ -511,6 +541,7 @@ export const api = {
       });
       reportPhase('completion_cas_done');
       reportPhase('delete_return');
+      notifyThreadListChanged();
       return;
       } catch (error) {
         reportPhase('delete_reject');
@@ -518,6 +549,7 @@ export const api = {
       }
     }
     await withStore('readwrite', (store) => store.delete(id));
+    notifyThreadListChanged();
   },
 
   async searchThreads(query: string): Promise<ThreadRecord[]> {
@@ -1687,20 +1719,6 @@ export async function updateThreadMode(_accessToken: string, _threadId: string, 
   const thread = await api.getThread(_threadId);
   if (!thread) throw new Error(`Thread ${_threadId} not found`);
   return thread;
-}
-
-export interface ThreadRunStateEvent {
-  thread_id: string;
-  active_run_id: string | null;
-  title?: string | null;
-}
-
-export async function streamThreadRunStateEvents(
-  _accessToken: string,
-  _options: { signal?: AbortSignal; onEvent?: (event: ThreadRunStateEvent) => void; onError?: (error: unknown) => void },
-): Promise<void> {
-  // No-op: desktop uses IPC-based SSE events, not direct HTTP streaming.
-  // The thread-list context falls back to polling when this returns immediately.
 }
 
 export type Api = typeof api;

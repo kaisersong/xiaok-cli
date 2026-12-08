@@ -15,6 +15,8 @@ export interface ModelFailureDiagnostic {
   resetAt?: string;
   retryAfterMs?: number;
   retryAfterTooLong?: true;
+  contextInputTokens?: number;
+  contextWindowTokens?: number;
 }
 const owned = new WeakMap<object, Readonly<ModelFailureDiagnostic>>();
 const GLM_CODES: Readonly<Record<string, ModelFailureCategory>> = {
@@ -112,6 +114,15 @@ export function sanitizeModelFailure(value: unknown): ModelFailureDiagnostic | u
   };
   const http = status(data(value, 'status')); if (http !== undefined) failure.status = http;
   const providerCode = knownCode(data(value, 'providerCode'), provider); if (providerCode) failure.providerCode = providerCode;
+  if (category === 'context_length') {
+    const input = data(value, 'contextInputTokens');
+    const window = data(value, 'contextWindowTokens');
+    if (typeof input === 'number' && typeof window === 'number' && Number.isInteger(input)
+      && Number.isInteger(window) && window > 0 && input >= window && input <= 1_000_000_000) {
+      failure.contextInputTokens = input;
+      failure.contextWindowTokens = window;
+    }
+  }
   const transport = data(value, 'transportCode'); if (typeof transport === 'string' && TRANSPORT.has(transport)) failure.transportCode = transport;
   const internal = data(value, 'internalCode'); if (typeof internal === 'string' && INTERNAL.has(internal)) failure.internalCode = internal;
   const reset = validReset(data(value, 'resetAt')); if (reset) failure.resetAt = reset;
@@ -154,6 +165,10 @@ export function classifyModelFailure(raw: unknown, provider: ModelFailureProvide
     if (provider === 'kimi' && !definitivePermanent && (http === 429 || codes.includes('exceeded_current_quota_error'))) category = kimiCategory(message) ?? 'rate_limit';
     category ??= http === 401 ? 'authentication' : http === 403 ? 'permission' : http === 408 ? 'timeout'
       : http === 429 ? 'rate_limit' : http && http >= 500 ? 'server' : http ? 'request' : undefined;
+    const contextCounts = http === 400 && category === 'request'
+      ? /^(?:400 )?request exceeds the context window: prompt \((\d{1,9}) tokens\) leaves no room to answer in the context \((\d{1,9})\)(?:; requests are never truncated)?$/i.exec(message)
+      : null;
+    if (contextCounts) category = 'context_length';
     const protocol = INTERNAL.has(rawCode) && rawCode.startsWith('KIMI_');
     if (protocol) category = rawCode === 'KIMI_REASONING_TERMINAL_BOUNDARY_REQUIRED' && data(current, 'boundaryKind') === 'missing_finish' && data(current, 'retryable') === true ? 'incomplete_response' : 'protocol';
     if (!category && (name === 'TimeoutError' || name === 'APIConnectionTimeoutError')) category = 'timeout';
@@ -162,6 +177,7 @@ export function classifyModelFailure(raw: unknown, provider: ModelFailureProvide
     const candidate: ModelFailureDiagnostic = inherited ?? { provider: protocol ? 'kimi' : provider, category,
       source: http || providerCode || protocol ? 'provider' : ['network', 'timeout'].includes(category) ? 'connection' : category === 'unknown' ? 'unknown' : 'xiaok',
       retryable: TRANSIENT.has(category) || data(current, 'retryable') === true,
+      ...(contextCounts ? { contextInputTokens: Number(contextCounts[1]), contextWindowTokens: Number(contextCounts[2]) } : {}),
       ...(http ? { status: http } : {}), ...(providerCode ? { providerCode } : {}), ...(transportCode ? { transportCode } : {}),
       ...(protocol ? { internalCode: rawCode } : category === 'internal' && INTERNAL.has(name) ? { internalCode: name } : {}),
       ...(provider === 'glm' && ['quota', 'balance'].includes(category) && resetTime(message) ? { resetAt: resetTime(message) } : {}),
@@ -203,6 +219,7 @@ export function formatModelFailure(value: ModelFailureDiagnostic): string {
   if (!failure) return '模型调用失败，原因未识别';
   const provider = failure.provider === 'glm' ? 'GLM' : failure.provider === 'kimi' ? 'Kimi' : failure.source === 'provider' ? '模型供应商' : '';
   const fields: string[] = [];
+  if (failure.contextInputTokens !== undefined) fields.push(`输入 ${failure.contextInputTokens} tokens，上限 ${failure.contextWindowTokens} tokens`);
   if (failure.status) fields.push(`HTTP ${failure.status}`);
   if (failure.providerCode) fields.push(`业务码 ${failure.providerCode}`);
   if (failure.transportCode) fields.push(failure.transportCode);
