@@ -64,6 +64,8 @@ describe('ui orchestration formatting', () => {
     });
     expect(reminder?.text).toContain('Customer proposal');
     expect(reminder?.text).toContain('Collect');
+    expect(reminder?.text).toContain('Execute only the active stage');
+    expect(reminder?.text).toContain('record artifacts and receipts');
   });
 
   it('includes explicitConstraints with "must follow" framing in the reminder block', () => {

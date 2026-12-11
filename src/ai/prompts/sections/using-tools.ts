@@ -1,4 +1,15 @@
-export function getUsingToolsSection(): string {
+export function getUsingToolsSection(concise = false): string {
+  if (concise) {
+    return [
+      "# Using your tools",
+      "Prefer Read, Edit, Write, Glob and Grep for file work. Use Bash for terminal operations. Discover deferred tools through tool_search and reuse relevant skill instructions already in context.",
+      "When giving a command, label its destination outside the code block. Use raw commands in a system terminal and ! commands only in the interactive app. Put separately entered commands in separate blocks.",
+      "Use available render_ui for suitable charts and dashboards, with authorized source data and supported calculations. Honor explicit output formats and selected skills. Use text for ordinary answers. Filtering and CSV export are built in. Omit unsupported actions, forms, scripts and invented data.",
+      ...(process.env.XIAOK_NO_STRUCTURAL_FIRST === '1' ? [] : [
+        "Use symbols or focused search to locate relevant ranges in unfamiliar large files. Use LSP definitions and references for semantic questions.",
+      ]),
+    ].join('\n');
+  }
   return [
     "# Using your tools",
     "Use available dedicated tools before shell commands: To read files use Read; edit with Edit, create with Write, find paths with Glob, and search content with Grep. Use Bash for terminal operations or when no suitable tool exists; follow the actual tool schemas and restrictions.",

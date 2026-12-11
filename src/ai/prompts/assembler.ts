@@ -123,18 +123,21 @@ export async function assembleSystemPrompt(opts: AssemblerInput): Promise<Assemb
   // -----------------------------------------------------------------------
   // STATIC PREFIX — stable across turns, cache-friendly
   // -----------------------------------------------------------------------
+  const cli = opts.channel === 'chat' && opts.cliDelegation;
   const staticSections = [
     getIntroSection(),
     getSystemSection(),
     getDoingTasksSection(),
-    getIntentDelegationSection(),
+    cli
+      ? 'Use the user-provided source paths and selected skills. Never choose an output path that is identical to a provided source input path. Follow the active run contract when present.'
+      : getIntentDelegationSection(),
     getActionsSection(),
-    getUsingToolsSection(),
+    getUsingToolsSection(!!cli),
     getToneAndStyleSection(),
     getOutputEfficiencySection(),
-    getDecompositionSection(),
+    ...(cli ? [] : [getDecompositionSection()]),
     getVerificationSection(),
-    getParallelExecutionSection(),
+    ...(cli ? [] : [getParallelExecutionSection()]),
   ];
   const staticText = staticSections.join('\n\n');
   const segments: PromptSegment[] = [{
@@ -144,9 +147,9 @@ export async function assembleSystemPrompt(opts: AssemblerInput): Promise<Assemb
     cacheable: true,
     kind: 'system_rule',
   }];
-  if (opts.channel === 'chat' && opts.cliDelegation) {
+  if (cli) {
     segments.push({ key: 'tool_policy', title: 'CLI Delegation Policy',
-      text: getCliDelegationSection(opts.cliDelegation), cacheable: true, kind: 'system_rule' });
+      text: getCliDelegationSection(cli), cacheable: true, kind: 'system_rule' });
   }
 
   // -----------------------------------------------------------------------

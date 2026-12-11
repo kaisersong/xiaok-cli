@@ -89,6 +89,7 @@ export function buildIntentReminderBlock(
   if (!activeIntent) return undefined;
   const lines = [
     'Intent run contract:',
+    'Execute only the active stage. Keep one step active, record artifacts and receipts before handoff, and use the preferred stage skill. If blocked, preserve completed work and explain any limited rollback.',
     `Goal chain: ${presentationText(activeIntent.deliverable, 'deliverable')}`,
     `Final deliverable: ${presentationText(activeIntent.finalDeliverable, 'finalDeliverable')}`,
     `Active stage: ${describeActiveStage(activeIntent)}`,
