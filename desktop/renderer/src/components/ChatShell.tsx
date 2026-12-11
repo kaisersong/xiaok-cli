@@ -326,7 +326,7 @@ async function createGoalAwareTaskWithRetry<T>(action: () => Promise<T>): Promis
   }
 }
 
-export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyContent, conversationHeader, assistantContent, assistantHasMessages, assistantMessages, assistantFocusKey, onAssistantFocusHandled, draftRequest, hideObservationControls: hideObservationControlsOverride }: {
+export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyContent, conversationHeader, assistantContent, assistantHasMessages, assistantEntryPending, assistantMessages, assistantFocusKey, onAssistantFocusHandled, draftRequest, hideObservationControls: hideObservationControlsOverride }: {
   threadId?: string;
   initialThread?: ThreadRecord;
   onInitialViewReady?: () => void;
@@ -334,6 +334,7 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
   conversationHeader?: React.ReactNode;
   assistantContent?: React.ReactNode;
   assistantHasMessages?: boolean;
+  assistantEntryPending?: boolean;
   assistantMessages?:AssistantMessage[];
   assistantFocusKey?: string;
   onAssistantFocusHandled?:()=>void;
@@ -390,6 +391,7 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
   const [repetitionStopped, setRepetitionStopped] = useState(false);
   const repetitionRequestRef = useRef<{ text: string; files?: Array<{ filePath: string; name: string }> } | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [historyPending, setHistoryPending] = useState(true);
   const olderHistoryRef = useRef<{ remaining: string[]; loading: boolean }>({ remaining: [], loading: false });
   const [olderHistory, setOlderHistory] = useState({ remaining: 0, loading: false, error: '' });
   const assistantTimeline=useMemo(()=>taskId===ASSISTANT_CHAT_THREAD&&assistantMessages?mergeAssistantMessages(messages,assistantMessages):messages,[taskId,messages,assistantMessages]);
@@ -1489,7 +1491,9 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
     clearUiPreviews();
     setResult(null);
     // Skeleton first: historical body waits for current authorization.
+    // A cleared transcript is not an empty assistant home.
     setMessages([]);
+    setHistoryPending(true);
     olderHistoryRef.current = { remaining: [], loading: false };
     setOlderHistory({ remaining: 0, loading: false, error: '' });
     repetitionRequestRef.current = null;
@@ -1688,6 +1692,7 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
         }
         initialization.succeeded = true;
         setComposeReadyScope(renderScope);
+        setHistoryPending(false);
         if (onInitialViewReady) {
           initialViewFrame = window.requestAnimationFrame(() => {
             initialViewTimer = setTimeout(() => {
@@ -1751,12 +1756,14 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
         if (assistantRecoveryDraft && draftPrompt) setPrompt(draftPrompt);
         initialization.succeeded = true;
         setComposeReadyScope(renderScope);
+        setHistoryPending(false);
         onInitialViewReady?.();
       }
     }).catch((err) => {
       if (loadCurrent()) {
         paintedThreadHistory.delete(taskId);
         setComposeReadyScope(null);
+        setHistoryPending(false);
         setLoadError(t.chatShell.threadLoadFailed);
         setStatus('failed');
       }
@@ -2535,6 +2542,8 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
         conversationHeader={conversationHeader}
         assistantContent={assistantContent??(isAssistantThread(taskId)&&taskId!==ASSISTANT_CHAT_THREAD&&taskId!==LEGACY_ASSISTANT_CHAT_THREAD?<AssistantWorkOutbox taskId={thread?.currentTaskId}/>:undefined)}
         assistantHasMessages={assistantHasMessages}
+        historyPending={historyPending}
+        assistantEntryPending={assistantEntryPending}
         assistantFocusKey={assistantFocusKey}
         onAssistantFocusHandled={onAssistantFocusHandled}
         activityContent={taskId ? <ConversationActivityPanel key={taskId} threadId={taskId} onNativeCoverage={setNativeActivityCoverage} /> : undefined}
