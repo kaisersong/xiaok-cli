@@ -58,6 +58,11 @@ jobs:
         run: echo 'Documentation-only PR; required check completed without dependency installation.'
       - uses: actions/checkout@v4
         if: needs.changes.outputs.docs_only != 'true'
+        with:
+          fetch-depth: 2
+      - name: Fetch master for the package version identity check
+        if: needs.changes.outputs.docs_only != 'true'
+        run: git fetch --no-tags --depth=1 origin master
       - uses: actions/setup-node@v4
         if: needs.changes.outputs.docs_only != 'true'
         with:
