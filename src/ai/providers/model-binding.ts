@@ -1,3 +1,4 @@
+import { resolveEffectiveModelEntry } from './deepseek-models.js';
 import type { Config } from '../../types.js';
 import type { ModelConfigEntry, ProviderConfig } from './types.js';
 
@@ -23,7 +24,7 @@ export function resolveConfiguredModelBinding(config: Config, requestedModelId =
   return {
     modelId: requestedModelId,
     providerId,
-    modelEntry,
+    modelEntry: resolveEffectiveModelEntry(modelEntry, providerConfig),
     providerConfig,
   };
 }

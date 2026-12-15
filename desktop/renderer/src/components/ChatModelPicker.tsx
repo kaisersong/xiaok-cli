@@ -142,8 +142,22 @@ export function ChatModelPicker({ disabled }: ChatModelPickerProps) {
   const grouped = (() => {
     if (!config) return [] as Array<{ provider: DesktopModelProviderView; models: DesktopModelEntryView[] }>;
     const byProvider = new Map<string, DesktopModelEntryView[]>();
+    // The main process already resolved old IDs. Keep the active row when built-in labels coincide.
+    const deepseek = config.providers.find(p => p.id === 'deepseek');
+    const profile = config.providerProfiles?.find(p => p.id === 'deepseek');
+    const endpoint = deepseek?.baseUrl?.replace(/\/+$/, '');
+    const official = deepseek?.type === 'first_party' && (!endpoint || endpoint === profile?.baseUrl
+      || endpoint === 'https://api.deepseek.com' || endpoint === 'https://api.deepseek.com/anthropic');
     for (const model of config.models) {
       const list = byProvider.get(model.provider) ?? [];
+      if (official && profile && model.provider === profile.id
+        && model.model === profile.defaultModel && model.label === profile.defaultModelLabel) {
+        const index = list.findIndex(item => item.model === model.model && item.label === model.label);
+        if (index >= 0) {
+          if (model.id === currentModel?.id) list[index] = model;
+          continue;
+        }
+      }
       list.push(model);
       byProvider.set(model.provider, list);
     }

@@ -304,7 +304,45 @@ describe('buildModelOptions', () => {
     });
   });
 
-  it('recommends the maintained DeepSeek default and retains an explicitly configured historical wire', () => {
+  it.each(['deepseek-default', 'deepseek-deepseek-flash'])('lists saved Flash 1214 once under %s', id => {
+    const options = buildModelOptions({
+      ...configFixture,
+      defaultProvider: 'deepseek', defaultModelId: id,
+      providers: { deepseek: { type: 'first_party', protocol: 'openai_legacy' } },
+      models: { [id]: { provider: 'deepseek', model: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (1017)' } },
+    });
+    expect(options.filter(o => o.model === 'deepseek-flash')).toEqual([
+      { id, provider: 'deepseek', model: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (1214)', desc: 'DeepSeek' },
+    ]);
+  });
+
+  it('refreshes only the old built-in Flash label on the official endpoint', () => {
+    const oldLabel = 'DeepSeek V4.1 Flash (1017)';
+    const entry = { provider: 'deepseek', model: 'deepseek-flash', label: oldLabel };
+    const config = {
+      ...configFixture,
+      providers: { deepseek: { type: 'first_party' as const, protocol: 'openai_legacy' as const } },
+      models: {
+        'deepseek-flash': entry,
+        named: { ...entry, label: 'My Flash' },
+        pinned: { ...entry, model: 'deepseek-v4-pro' },
+      },
+    };
+    const options = buildModelOptions(config);
+    expect(options.filter(o => o.id === 'deepseek-flash').map(o => o.label)).toEqual(['DeepSeek V4.1 Flash (1214)']);
+    expect(options.find(o => o.id === 'named')?.label).toBe('My Flash');
+    expect(options.find(o => o.id === 'pinned')?.label).toBe(oldLabel);
+    expect(entry.label).toBe(oldLabel);
+    for (const provider of [
+      { ...config.providers.deepseek, type: 'custom' as const },
+      { ...config.providers.deepseek, baseUrl: 'https://api.deepseek.com.example/v1' },
+    ]) {
+      const custom = buildModelOptions({ ...config, providers: { deepseek: provider } });
+      expect(custom.find(o => o.id === 'deepseek-flash')?.label).toBe(oldLabel);
+    }
+  });
+
+  it('offers only active DeepSeek models and preserves local IDs and user labels', () => {
     const config = {
       ...configFixture,
       providers: {
@@ -321,9 +359,10 @@ describe('buildModelOptions', () => {
     const recommended = buildModelOptions(config);
     expect(recommended).toContainEqual({
       id: 'deepseek-flash', provider: 'deepseek', model: 'deepseek-flash',
-      label: 'DeepSeek V4.1 Flash (1017)', desc: 'DeepSeek',
+      label: 'DeepSeek V4.1 Flash (1214)', desc: 'DeepSeek',
     });
-    expect(recommended.some(option => option.model === 'deepseek-v4-flash-vision-exp')).toBe(false);
+    expect(recommended.filter(o => o.provider === 'deepseek').map(o => o.model))
+      .toEqual(['deepseek-flash', 'deepseek-v4-pro']);
     const options = buildModelOptions({
       ...config,
       models: {
@@ -336,7 +375,7 @@ describe('buildModelOptions', () => {
     });
     expect(options).toContainEqual({
       id: 'deepseek-v4-flash-vision-exp', provider: 'deepseek',
-      model: 'deepseek-v4-flash-vision-exp', label: 'DeepSeek V4 Flash Vision Exp',
+      model: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (1214)',
       desc: 'DeepSeek',
     });
     expect(config).toEqual(before);
@@ -345,8 +384,22 @@ describe('buildModelOptions', () => {
       'saved-vision': { provider: 'deepseek', model: 'deepseek-v4-flash-vision-exp', label: 'Saved Vision' },
     } });
     expect(configured).toContainEqual({ id: 'saved-vision', provider: 'deepseek',
-      model: 'deepseek-v4-flash-vision-exp', label: 'Saved Vision', desc: 'DeepSeek' });
+      model: 'deepseek-flash', label: 'Saved Vision', desc: 'DeepSeek' });
   });
+  it('keeps the selected local ID when several old Flash rows converge', () => {
+    const config = {
+      ...configFixture, defaultProvider: 'deepseek', defaultModelId: 'preview',
+      providers: { deepseek: { type: 'first_party' as const, protocol: 'openai_legacy' as const } },
+      models: {
+        stable: { provider: 'deepseek', model: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (1017)' },
+        old: { provider: 'deepseek', model: 'deepseek-v4-flash', label: 'DeepSeek V4 Flash' },
+        preview: { provider: 'deepseek', model: 'deepseek-v4.1-flash-expires-on-0910', label: 'DeepSeek V4.1 Flash Preview (0910)' },
+      },
+    };
+    expect(buildModelOptions(config).map(o => o.id)).toEqual(['preview', 'deepseek-v4-pro']);
+    expect(Object.keys(config.models)).toHaveLength(3);
+  });
+
   it('renders the model selector as a multi-line overlay above the footer when a repl renderer is active', async () => {
     const harness = createTtyHarness(60, 24);
     const renderer = new ReplRenderer(process.stdout);
