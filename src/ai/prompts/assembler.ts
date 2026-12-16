@@ -132,7 +132,7 @@ export async function assembleSystemPrompt(opts: AssemblerInput): Promise<Assemb
       ? 'Use the user-provided source paths and selected skills. Never choose an output path that is identical to a provided source input path. Follow the active run contract when present.'
       : getIntentDelegationSection(),
     getActionsSection(),
-    getUsingToolsSection(!!cli),
+    getUsingToolsSection(),
     getToneAndStyleSection(),
     getOutputEfficiencySection(),
     ...(cli ? [] : [getDecompositionSection()]),
