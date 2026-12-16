@@ -219,9 +219,23 @@ describe('config commands', () => {
       expect(entry.runtimeOptions).not.toBe(variant?.runtimeOptions);
     });
 
-    it('preserves the full temporary DeepSeek V4.1 model ID from the shared catalog', async () => {
+    it.each(['deepseek', 'deepseek/deepseek-flash'])('selects Flash 1214 through %s using the stable API name', async value => {
+      await freshProgram().parseAsync(['node', 'xiaok', 'config', 'set', 'model', value]);
+      const config = await loadConfig();
+      expect(config.models[config.defaultModelId]).toMatchObject({
+        provider: 'deepseek', model: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (1214)',
+      });
+      expect(resolveRuntimeModelBinding(config, undefined, false)).toMatchObject({
+        baseUrl: 'https://api.deepseek.com/v1', wireModel: 'deepseek-flash',
+        capabilities: ['tools', 'thinking', 'image_in'],
+        runtimeOptions: { contextLimit: 1_000_000 },
+      });
+    });
+
+    it('keeps an explicit preview ID on disk but resolves the official request to Flash', async () => {
       await freshProgram().parseAsync(['node','xiaok','config','set','model','deepseek/deepseek-v4.1-flash-expires-on-0910']);
       const updated=await loadConfig();
+      expect(resolveRuntimeModelBinding(updated, undefined, false).wireModel).toBe('deepseek-flash');
       expect(updated.models[updated.defaultModelId!]).toMatchObject({provider:'deepseek',model:'deepseek-v4.1-flash-expires-on-0910',label:'DeepSeek V4.1 Flash Preview (0910)',capabilities:['tools','thinking']});
     });
 
@@ -244,7 +258,7 @@ describe('config commands', () => {
       expect(entry).toMatchObject({
         provider: 'deepseek',
         model: 'deepseek-v4-flash-vision-exp',
-        label: 'DeepSeek V4.1 Flash (1017)',
+        label: 'DeepSeek V4.1 Flash (1214)',
         capabilities: ['tools', 'thinking', 'image_in'],
         runtimeOptions: { contextLimit: 1_000_000 },
       });

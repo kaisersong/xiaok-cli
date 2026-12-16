@@ -279,12 +279,11 @@ describe('catalog only lists models the providers actually serve', () => {
     const profile=getProviderProfile('deepseek');
     // defaultModel 与 availableModels 的 deepseek-flash 共 wireModel，元数据逐字一致。
     const flash: ProviderModelVariant = {
-      releaseYear:2026,modelId:'deepseek-flash',model:'deepseek-flash',label:'DeepSeek V4.1 Flash (1017)',outputModalities:['text'],purpose:'generation',capabilities:['tools','thinking','image_in'],runtimeOptions:{contextLimit:1_000_000},
+      releaseYear:2026,modelId:'deepseek-flash',model:'deepseek-flash',label:'DeepSeek V4.1 Flash (1214)',outputModalities:['text'],purpose:'generation',capabilities:['tools','thinking','image_in'],runtimeOptions:{contextLimit:1_000_000},
     };
-    expect(profile?.availableModels?.find(v=>v.modelId==='deepseek-flash')).toEqual(flash);
-    expect(profile?.availableModels?.find(v=>v.modelId==='deepseek-v4.1-flash-expires-on-0910')).toEqual({
-      releaseYear:2026,modelId:'deepseek-v4.1-flash-expires-on-0910',model:'deepseek-v4.1-flash-expires-on-0910',label:'DeepSeek V4.1 Flash Preview (0910)',outputModalities:['text'],purpose:'generation',capabilities:['tools','thinking'],runtimeOptions:{contextLimit:1_000_000},
-    });
+    expect(profile?.defaultModel).toEqual({ ...flash, modelId: 'deepseek-default' });
+    expect(profile?.availableModels?.filter(v => v.model === 'deepseek-flash')).toEqual([flash]);
+    expect(profile?.availableModels?.map(v => v.model)).toEqual(['deepseek-flash', 'deepseek-v4-pro']);
   });
 
   it('removes the retired Vision model from choices while preserving legacy catalog lookups', () => {
@@ -295,7 +294,7 @@ describe('catalog only lists models the providers actually serve', () => {
       releaseYear: 2026,
       modelId: 'deepseek-v4-flash-vision-exp',
       model: 'deepseek-v4-flash-vision-exp',
-      label: 'DeepSeek V4.1 Flash (1017)',
+      label: 'DeepSeek V4.1 Flash (1214)',
       outputModalities: ['text'],
       purpose: 'generation',
       capabilities: ['tools', 'thinking', 'image_in'],

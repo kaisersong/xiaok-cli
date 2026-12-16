@@ -2,6 +2,7 @@ import { normalizeEnhancedKeys } from './keyboard-protocol.js';
 import { stdin, stdout } from 'process';
 import { boldCyan, dim } from './render.js';
 import type { Config } from '../types.js';
+import { collapseFlashChoices, resolveEffectiveModelEntry } from '../ai/providers/deepseek-models.js';
 import { getAvailableProviderModels, getProviderProfile } from '../ai/providers/registry.js';
 import { getDefaultModelReasoningEffort, getSupportedModelReasoningEfforts } from '../ai/providers/model-reasoning-effort.js';
 import { resolveProviderTransport } from '../ai/providers/auth-resolver.js';
@@ -34,8 +35,9 @@ export function buildModelOptions(config: Config): ModelOption[] {
   const result: ModelOption[] = [];
 
   // 1. 已配置的模型（来自 config.models）
-  for (const [id, modelEntry] of Object.entries(config.models)) {
-    const providerConfig = config.providers[modelEntry.provider];
+  for (const [id, saved] of Object.entries(config.models)) {
+    const providerConfig = config.providers[saved.provider];
+    const modelEntry = resolveEffectiveModelEntry(saved, providerConfig);
     const providerProfile = getProviderProfile(modelEntry.provider);
     const providerLabel = providerProfile?.label ?? modelEntry.provider;
     const providerDesc = providerConfig?.type === 'custom'
@@ -73,7 +75,8 @@ export function buildModelOptions(config: Config): ModelOption[] {
   }
 
   // Stable grouping keeps configured models before catalog variants within each provider.
-  return result.sort((a, b) => a.provider.localeCompare(b.provider, 'en'));
+  return collapseFlashChoices(result, config.providers.deepseek, config.defaultModelId)
+    .sort((a, b) => a.provider.localeCompare(b.provider, 'en'));
 }
 
 function formatModelSelectorLines(

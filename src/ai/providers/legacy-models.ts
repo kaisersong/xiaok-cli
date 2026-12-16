@@ -1,3 +1,4 @@
+import { findLegacyDeepSeekFlash } from './deepseek-models.js';
 import type { ProviderModelVariant } from './types.js';
 
 // Metadata only: never exposed in the built-in picker or used as new defaults.
@@ -23,5 +24,6 @@ const LEGACY_MODELS: Record<string, ProviderModelVariant[]> = {
 };
 
 export function findLegacyProviderModel(providerId: string, wireModel: string): ProviderModelVariant | undefined {
+  if (providerId === 'deepseek') return findLegacyDeepSeekFlash(wireModel);
   return LEGACY_MODELS[providerId]?.find(model => model.model === wireModel);
 }
