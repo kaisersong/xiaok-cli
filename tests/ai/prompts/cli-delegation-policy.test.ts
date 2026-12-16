@@ -50,11 +50,17 @@ describe('CLI autonomous delegation policy', () => {
     }
   });
 
-  it('preserves the shared static prefix and keeps the policy outside context truncation', async () => {
+  it('uses a compact CLI prefix and keeps delegated policy outside context truncation', async () => {
     const plain = await builder.build(base);
     const small = await builder.build({ ...base, budget: 1, cliDelegation: { interactive: true } });
-    expect(small.segments.find((segment) => segment.key === 'static_identity')?.text)
-      .toBe(plain.segments.find((segment) => segment.key === 'static_identity')?.text);
+    const full = plain.segments.find((segment) => segment.key === 'static_identity')!.text;
+    const short = small.segments.find((segment) => segment.key === 'static_identity')!.text;
+    expect(short.length).toBeLessThan(full.length);
+    expect(short).not.toContain('# Intent delegation');
+    expect(short).toContain('Never choose an output path that is identical');
+    expect(short).toContain('Verify before claiming success');
+    expect(short).toMatch(/denied.*another tool/i);
+    expect(short).toContain('tool_search');
     expect(small.rendered).toContain('Never batch a question with');
   });
 });
