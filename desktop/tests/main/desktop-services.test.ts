@@ -4264,13 +4264,50 @@ describe('desktop services', () => {
       model => model.modelId === 'deepseek-flash',
     );
 
-    expect(profile?.availableModels?.some(model=>model.modelId==='deepseek-v4-flash-vision-exp')).toBe(false);
+    expect(profile).toMatchObject({
+      defaultModelId: 'deepseek-default', defaultModel: 'deepseek-flash',
+      defaultModelLabel: 'DeepSeek V4.1 Flash (1214)',
+    });
+    expect(profile?.availableModels?.map(model => model.model)).toEqual(['deepseek-flash', 'deepseek-v4-pro']);
     expect(flash).toMatchObject({
       model: 'deepseek-flash',
-      label: 'DeepSeek V4.1 Flash (1017)',
+      label: 'DeepSeek V4.1 Flash (1214)',
       capabilities: ['tools', 'thinking', 'image_in'],
       runtimeOptions: { contextLimit: 1_000_000 },
     });
+  });
+
+  it('shows Flash 1214 for a saved 1017 label without rewriting the Desktop model', async () => {
+    const services = createDesktopServices({
+      dataRoot: join(rootDir, 'data'), kswarmService: mockKSwarmService(), now: () => 300,
+    });
+    await services.saveModelConfig({
+      providerId: 'deepseek', modelName: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (1017)',
+    }, undefined, 'user');
+    const snapshot = await services.getModelConfig();
+    expect(snapshot.models.find(model => model.isDefault)).toMatchObject({
+      model: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (1214)',
+      capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_000_000 },
+    });
+    expect((await loadConfig()).models[snapshot.defaultModelId].label).toBe('DeepSeek V4.1 Flash (1017)');
+  });
+
+  it('projects retired DeepSeek Flash entries without changing stored models or proxy names', async () => {
+    const services = createDesktopServices({
+      dataRoot: join(rootDir, 'data'), kswarmService: mockKSwarmService(), now: () => 300,
+    });
+    for (const modelName of ['deepseek-v4-flash', 'deepseek-v4-flash-vision-exp', 'deepseek-v4.1-flash-expires-on-0910']) {
+      const snapshot = await services.saveModelConfig({ providerId: 'deepseek', modelName }, undefined, 'user');
+      expect(snapshot.models.find(m => m.id === snapshot.defaultModelId)).toMatchObject({
+        model: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (1214)',
+        capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_000_000 },
+      });
+      expect((await loadConfig()).models[snapshot.defaultModelId].model).toBe(modelName);
+    }
+    const proxy = await services.saveModelConfig({
+      providerId: 'deepseek', modelName: 'deepseek-v4-flash', baseUrl: 'https://proxy.example/v1',
+    }, undefined, 'user');
+    expect(proxy.models.find(m => m.isDefault)?.model).toBe('deepseek-v4-flash');
   });
 
   it('provider profiles include baseUrl for all first-party providers', async () => {

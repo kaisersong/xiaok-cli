@@ -19,11 +19,19 @@ describe('Desktop system prompt contract', () => {
 
   it('keeps the base policy compact and uses runtime environment paths', () => {
     const prompt = buildDesktopSystemPrompt();
-    expect(prompt.length).toBeLessThanOrEqual(5000);
+    expect(Buffer.byteLength(prompt)).toBeLessThan(7400);
     expect(prompt).toContain(homedir());
     expect(prompt).toContain(process.cwd());
     expect(prompt).toContain('<currentDate>');
     expect(prompt).not.toContain('你有以下工具可用');
+  });
+
+  it('keeps the readonly prompt focused on permitted evidence', () => {
+    const prompt = buildDesktopSystemPrompt({ nativeReadonlyOnly: true });
+    expect(prompt).toContain('只读审查');
+    expect(prompt).toContain('拒绝后不得');
+    expect(prompt).not.toMatch(/report_progress|create_project|scheduled_task_create|render_ui/);
+    expect(Buffer.byteLength(prompt)).toBeLessThan(1800);
   });
 
   it('does not turn action bias into blanket authorization or denial bypass', () => {

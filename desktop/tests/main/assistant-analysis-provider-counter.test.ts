@@ -76,7 +76,7 @@ describe('assistant official counter integration',()=>{
     writeFileSync(join(configDir,'config.json'),JSON.stringify({schemaVersion:2,defaultModelId:'other-default',providers:{deepseek:{type:'first_party',protocol:'openai_legacy',baseUrl:'https://api.deepseek.com',apiKey:'test-only'}},models:{'other-default':{provider:'deepseek',model:'deepseek-v4-pro'},'p3-explicit-selection':{provider:'deepseek',model:'deepseek-v4-flash-vision-exp'}}}));
     vi.stubEnv('XIAOK_CONFIG_DIR',configDir);
     const result=await bootstrapDesktopAssistantAnalysisProvider({...options,modelId:'p3-explicit-selection'});
-    expect(result.modelId).toBe('p3-explicit-selection');expect(result.port.contract.model).toBe('deepseek-v4-flash-vision-exp');
+    expect(result.modelId).toBe('p3-explicit-selection');expect(result.port.contract.model).toBe('deepseek-flash');
     expect(result.readCurrentModel()).toEqual(result.identity);
   },120_000);
 

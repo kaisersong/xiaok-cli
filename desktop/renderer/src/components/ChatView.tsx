@@ -285,6 +285,10 @@ interface ChatViewProps {
   emptyContent?: ReactNode;
   assistantContent?: ReactNode;
   assistantHasMessages?: boolean;
+  /** Cleared transcript is not the empty home until this open's authorized history load finishes. */
+  historyPending?: boolean;
+  /** Assistant inbox and workspace presence are still unknown, so absence is not emptiness. */
+  assistantEntryPending?: boolean;
   assistantFocusKey?: string;
   onAssistantFocusHandled?:()=>void;
   conversationHeader?: ReactNode;
@@ -324,7 +328,7 @@ interface ChatViewProps {
 }
 
 export function ChatView({ uiPreviews = [],
-  emptyContent, conversationHeader, assistantContent, assistantHasMessages, assistantFocusKey, onAssistantFocusHandled, historyContent,
+  emptyContent, conversationHeader, assistantContent, assistantHasMessages, historyPending, assistantEntryPending, assistantFocusKey, onAssistantFocusHandled, historyContent,
   thread, contextNavigation, messages, streamingText, status, currentQuestion, interruptedTask, onInterruptedChoice, result, approvalContent, activityContent, pendingApprovalCount = 0,
   executionConnection, localCommands, inputAccessory,
   generatedFiles,
@@ -356,7 +360,9 @@ export function ChatView({ uiPreviews = [],
     displayedUiKeys.add(key);
     return true;
   });
-  const showEntry = Boolean(emptyContent) && !assistantHasMessages && messages.length === 0 && !streamingText && status === 'idle';
+  const idleWithoutTranscript = messages.length === 0 && !streamingText && status === 'idle' && !assistantHasMessages;
+  const entryUnresolved = Boolean(historyPending || assistantEntryPending);
+  const showEntry = Boolean(emptyContent) && idleWithoutTranscript && !entryUnresolved;
   const canContinueInterruption = Boolean(interruptedTask && interruptedTask.taskId === thread.taskIds.at(-1) && (status === 'failed' || status === 'idle') && !currentQuestion);
   const scrollRef = useRef<HTMLDivElement>(null);
   const messageAnchorRefs = useRef(new Map<string, HTMLDivElement>());
@@ -539,7 +545,7 @@ export function ChatView({ uiPreviews = [],
   }, [contextNavigation, messages, thread.id]);
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--c-bg-page)]">
-      {(assistantHasMessages || !(messages.length === 0 && !streamingText && status === 'idle')) && conversationHeader}
+      {(!idleWithoutTranscript || entryUnresolved) && conversationHeader}
       <LegacyContextImport key={`legacy:${thread.id}`} thread={thread} />
       <div className="flex justify-end px-4"><ContextHistorySearch key={`search:${thread.id}`} conversationId={thread.id}/><CopyContextReferenceButton key={thread.id} conversationId={thread.id} /></div>
       <ConversationIndexRail

@@ -40,6 +40,7 @@ import {
   KimiToolSchemaError,
   type KimiSchemaLimitKind,
 } from '../providers/kimi-tool-schema.js';
+import { resolveClonedModel } from '../providers/deepseek-models.js';
 import { getProviderProfile, resolveProviderModelVariant } from '../providers/registry.js';
 import type { ModelReasoningEffort } from '../providers/types.js';
 import {
@@ -514,8 +515,9 @@ export class OpenAIAdapter implements ModelAdapter {
     // pooling. There is no per-client Agent handle to destroy.
   }
 
-  cloneWithModel(newWireModel: string): OpenAIAdapter {
+  cloneWithModel(requestedModel: string): OpenAIAdapter {
     const currentIdentity = this.harnessContext.identity;
+    const newWireModel = resolveClonedModel(requestedModel, currentIdentity, currentIdentity.protocol, currentIdentity.canonicalBaseUrl);
     const providerProfile = currentIdentity.providerType === 'first_party'
       ? getProviderProfile(currentIdentity.providerId)
       : undefined;

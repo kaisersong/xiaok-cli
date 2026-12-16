@@ -80,3 +80,21 @@ it('shows the API tier, the middle default and explains model-relative effort', 
   expect(screen.getByText(/仅在当前模型内比较/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: /中.*medium/ })).toBeNull();
 });
+
+it('shows one active Flash row while keeping a named selection available', async () => {
+  const flash = { provider: 'deepseek', model: 'deepseek-flash', label: 'DeepSeek V4.1 Flash (1214)' };
+  snapshot = {
+    defaultModelId: 'saved', providers: [{ id: 'deepseek', label: 'DeepSeek', type: 'first_party', protocol: 'openai_legacy' }],
+    providerProfiles: [{ id: 'deepseek', defaultModel: flash.model, defaultModelLabel: flash.label }],
+    models: [{ ...flash, id: 'other' }, { ...flash, id: 'saved' }, { ...flash, id: 'named', label: 'My Flash' }],
+  } as typeof initial;
+  render(<LocaleProvider><ChatModelPicker /></LocaleProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: '切换默认模型' }));
+  const rows = screen.getAllByRole('button', { name: /DeepSeek V4.1 Flash/ });
+  expect(rows).toHaveLength(1);
+  fireEvent.click(rows[0]);
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '切换默认模型' }));
+  fireEvent.click(screen.getByRole('button', { name: 'My Flash' }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith({providerId: 'deepseek', modelId: 'named'}));
+});
