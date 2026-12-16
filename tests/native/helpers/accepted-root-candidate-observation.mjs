@@ -11,7 +11,8 @@ import ts from 'typescript';
 // GLM catalog filtering changes the model snapshot. Both observed candidate functions remain byte-identical.
 // Reviewed 1.6.11 integrate: assistant readonly continuation / GLM catalog; both observed candidate functions remain byte-identical to 66c12f59.
 // Reviewed #285 desktop prompt disclosure: system prompt built per run and readonly material manifest; both observed candidate functions remain byte-identical to 9be601dc.
-export const ORIGINAL_SERVICES_CANDIDATE_SOURCE_SHA256='32a23da54807e336fcd201693695ec4090e6e7251b466bacc1d968101a82a263';
+// Flash 1214 model snapshot update. Both observed functions are byte-identical to 32a23da5.
+export const ORIGINAL_SERVICES_CANDIDATE_SOURCE_SHA256='77176687edf937fcb330e2ea5beb6e7c57e76b72464be1c9c7d8537faefaf7bf';
 const alias='__fixedOriginalCandidateObservation';
 const targets=[['runKSwarmHandoffTask','kswarm_direct'],['runWorkspaceProjectTask','room_project']];
 function prefix(url){

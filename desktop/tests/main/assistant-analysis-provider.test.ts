@@ -119,4 +119,22 @@ describe('concrete assistant analysis provider',()=>{
 it.each([undefined,null])('preserves the exact provider first cause %s without rewriting it',raw=>{const failure=new AssistantAnalysisProviderFailure(raw);expect(Object.hasOwn(failure,'cause')).toBe(true);expect(failure.cause).toBe(raw);});
 it('does not evaluate error status accessors or Proxy traps',()=>{let getters=0,traps=0;const raw=Object.defineProperty({},'status',{get(){getters++;throw Error('getter');}});expect(new AssistantAnalysisProviderFailure(raw).status).toBeUndefined();expect(getters).toBe(0);const proxy=new Proxy({}, {has(){traps++;throw Error('has');},get(){traps++;throw Error('get');},getOwnPropertyDescriptor(){traps++;throw Error('descriptor');}});expect(new AssistantAnalysisProviderFailure(proxy).status).toBeUndefined();expect(traps).toBe(0);});
 
-it.each(['deepseek-v4-flash','deepseek-v4-flash-vision-exp'])('denies an unprofiled actual wire %s before counter or network dispatch',model=>{const unprofiled=structuredClone(config);unprofiled.models.selected.model=model;const fetch=vi.fn();vi.stubGlobal('fetch',fetch);expect(checkDesktopAssistantAnalysisProviderSupport(unprofiled as never,'selected').supported).toBe(false);expect(()=>createDesktopAssistantAnalysisProvider({config:unprofiled as never,modelId:'selected',counter:counter as never})).toThrow('UNAVAILABLE');expect(fetch).not.toHaveBeenCalled();});
+it.each(['deepseek-v4-flash', 'deepseek-v4-flash-vision-exp', 'deepseek-v4.1-flash-expires-on-0910'])(
+  'dispatches the canonical Flash request for saved %s only on the official endpoint', async model => {
+    const saved = structuredClone(config);
+    saved.models.selected.model = model;
+    const fetch = vi.fn(async () => response());
+    vi.stubGlobal('fetch', fetch);
+    const port = createDesktopAssistantAnalysisProvider({config: saved as never, modelId: 'selected', counter: counter as never});
+    await port.measureInput(request);
+    await port.complete(request);
+    expect(port.contract.model).toBe('deepseek-flash');
+    const call = fetch.mock.calls[0] as unknown as [unknown, {body: string}];
+    expect(JSON.parse(call[1].body).model).toBe('deepseek-flash');
+    saved.providers.deepseek.baseUrl = 'https://proxy.example/v1';
+    expect(checkDesktopAssistantAnalysisProviderSupport(saved as never, 'selected').supported).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(['deepseek-v4-pro','deepseek-v4-flash-unknown'])('denies an unprofiled actual wire %s before counter or network dispatch',model=>{const unprofiled=structuredClone(config);unprofiled.models.selected.model=model;const fetch=vi.fn();vi.stubGlobal('fetch',fetch);expect(checkDesktopAssistantAnalysisProviderSupport(unprofiled as never,'selected').supported).toBe(false);expect(()=>createDesktopAssistantAnalysisProvider({config:unprofiled as never,modelId:'selected',counter:counter as never})).toThrow('UNAVAILABLE');expect(fetch).not.toHaveBeenCalled();});

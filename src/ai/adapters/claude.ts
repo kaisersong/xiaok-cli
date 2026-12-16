@@ -1,3 +1,4 @@
+import { resolveClonedModel } from '../providers/deepseek-models.js';
 import type {AdapterCredentialResolver} from '../providers/model-harness-profile.js';
 import {createOriginalModelSdkAttemptTransport,finishOriginalModelSdkAttempt} from '../runtime/original-model-sdk-attempt.js';
 import { resolveObservationProviderDisclosure } from '../../runtime/sol-pi/observation-execution-scope.js';
@@ -91,7 +92,8 @@ export class ClaudeAdapter implements ModelAdapter {
   }
   getOutputTokenReserve(): number { return CLAUDE_REQUEST_MAX_OUTPUT_TOKENS; }
 
-  cloneWithModel(model: string): ClaudeAdapter {
+  cloneWithModel(requestedModel: string): ClaudeAdapter {
+    const model = resolveClonedModel(requestedModel, this.catalogIdentity, 'anthropic', this.baseUrl);
     return new ClaudeAdapter(
       this.apiKey,
       model,

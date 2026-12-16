@@ -1,3 +1,4 @@
+import {resolveEffectiveModelEntry} from '../providers/deepseek-models.js';
 import type {Config} from '../../types.js';
 import {MODEL_REGISTRY} from './model-registry.js';
 import {findCatalogModel,listProviderProfiles} from '../providers/registry.js';
@@ -30,8 +31,9 @@ export type MemoryConfiguration = NonNullable<Config['memory']> & {
 
 /** Classification metadata only. This never authorizes a provider, Native IO or a tool. */
 export function compactionModelQualification(config: Config,id: string): MemoryCompactionModelChoice {
-  const entry = config.models[id];
-  const provider = entry && config.providers[entry.provider];
+  const saved = config.models[id];
+  const provider = saved && config.providers[saved.provider];
+  const entry = saved && resolveEffectiveModelEntry(saved, provider);
   const profile = provider?.type === 'first_party'
     ? listProviderProfiles().find(value => value.id === entry.provider) : undefined;
   const catalog = profile ? findCatalogModel(profile,id,entry.model) : undefined;

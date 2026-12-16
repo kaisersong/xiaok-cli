@@ -126,6 +126,7 @@ import { createAdapter, createAdapterFromBinding } from '../../src/ai/models.js'
 import type { ModelInvocationOptions, StreamOptions } from '../../src/ai/runtime/model-capabilities.js';
 import { createDesktopPromptCacheAffinity } from '../../src/ai/runtime/prompt-cache-affinity.js';
 import { resolveRuntimeModelBinding } from '../../src/ai/providers/control-plane.js';
+import { resolveEffectiveModelEntry } from '../../src/ai/providers/deepseek-models.js';
 import { findCatalogModel, getAvailableProviderModels, getProviderProfile, listProviderProfiles } from '../../src/ai/providers/registry.js';
 import {
   isOfficialKimiK3OpenAIEndpoint,
@@ -6689,7 +6690,8 @@ function createModelConfigSnapshot(config: Config): DesktopModelConfigSnapshot {
       baseUrl: provider.baseUrl,
       apiKeyConfigured: Boolean(provider.apiKey),
     })),
-    models: Object.entries(config.models).map(([id, model]) => {
+    models: Object.entries(config.models).map(([id, saved]) => {
+      const model = resolveEffectiveModelEntry(saved, config.providers[saved.provider]);
       const runtimeMetadata = resolveDesktopModelRuntimeMetadata(config, id, model);
       return {
         id,
