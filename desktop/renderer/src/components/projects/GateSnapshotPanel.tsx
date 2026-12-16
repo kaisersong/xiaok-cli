@@ -16,55 +16,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, ShieldAlert, Clock } from 'lucide-react';
 import { useLocale } from '../../contexts/LocaleContext';
-import { getDesktopApi } from '../../shared/desktop';
-
-interface ConditionSummary {
-  conditionId: string;
-  severity: string;
-  status: string;
-  blocking: boolean;
-}
-
-interface GateArtifactRef {
-  artifactId: string;
-  sha256: string;
-}
-
-interface UserGateAction {
-  action: string;
-  deliverableId?: string;
-}
-
-interface ProjectGateSnapshot {
-  projectId: string;
-  phase: string | null;
-  counts: Record<string, number> | null;
-  conditionSummaries: ConditionSummary[];
-  artifacts: GateArtifactRef[];
-  userActions: UserGateAction[];
-}
+import {
+  approveFinalDeliverable,
+  fetchProjectGateSnapshot,
+  findApproveFinalDeliverableAction,
+  type ProjectGateSnapshot,
+} from './finalDeliverableApproval';
 
 interface GateSnapshotPanelProps {
   projectId: string;
-}
-
-async function fetchGateSnapshot(projectId: string): Promise<ProjectGateSnapshot | null> {
-  const api = getDesktopApi();
-  if (!api?.kswarmProxyGet) return null;
-  const raw = await api.kswarmProxyGet(`/projects/${encodeURIComponent(projectId)}/gate-snapshot`);
-  const payload = raw as { ok?: boolean; snapshot?: ProjectGateSnapshot } | null;
-  if (!payload?.ok || !payload.snapshot) return null;
-  return payload.snapshot;
-}
-
-async function approveFinalDeliverable(deliverableId: string, projectId: string): Promise<boolean> {
-  const api = getDesktopApi();
-  if (!api?.kswarmProxyPost) return false;
-  const result = await api.kswarmProxyPost(
-    `/projects/${encodeURIComponent(projectId)}/final-deliverables/${encodeURIComponent(deliverableId)}/approve`,
-    { approvalIdempotencyKey: `desktop-ui-${deliverableId}-${Date.now()}` },
-  ) as { ok?: boolean } | null;
-  return Boolean(result?.ok);
 }
 
 export function GateSnapshotPanel({ projectId }: GateSnapshotPanelProps) {
@@ -76,7 +36,7 @@ export function GateSnapshotPanel({ projectId }: GateSnapshotPanelProps) {
   const reload = useCallback(async () => {
     setLoading(true);
     try {
-      const next = await fetchGateSnapshot(projectId);
+      const next = await fetchProjectGateSnapshot(projectId);
       setSnapshot(next);
     } finally {
       setLoading(false);
@@ -90,15 +50,15 @@ export function GateSnapshotPanel({ projectId }: GateSnapshotPanelProps) {
   if (loading) return null;
   if (!snapshot) return null;
 
-  const blockingConditions = snapshot.conditionSummaries.filter(condition => condition.blocking && condition.status !== 'resolved');
-  const approveAction = snapshot.userActions.find(action => action.action === 'approve_final_deliverable');
+  const blockingConditions = (snapshot.conditionSummaries || []).filter(condition => condition.blocking && condition.status !== 'resolved');
+  const approveAction = findApproveFinalDeliverableAction(snapshot);
 
   const handleApprove = async () => {
     if (!approveAction?.deliverableId) return;
     setApproving(true);
     try {
-      const ok = await approveFinalDeliverable(approveAction.deliverableId, projectId);
-      if (ok) await reload();
+      const result = await approveFinalDeliverable(projectId, approveAction.deliverableId);
+      if (result.ok) await reload();
     } finally {
       setApproving(false);
     }

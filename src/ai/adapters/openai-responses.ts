@@ -1,3 +1,4 @@
+import { resolveClonedModel } from '../providers/deepseek-models.js';
 import type {AdapterCredentialResolver} from '../providers/model-harness-profile.js';
 import {createOriginalModelSdkAttemptTransport,finishOriginalModelSdkAttempt} from '../runtime/original-model-sdk-attempt.js';
 import { resolveObservationProviderDisclosure } from '../../runtime/sol-pi/observation-execution-scope.js';
@@ -77,7 +78,8 @@ export class OpenAIResponsesAdapter implements ModelAdapter {
     return this.capabilityOverrides ?? {};
   }
 
-  cloneWithModel(model: string): OpenAIResponsesAdapter {
+  cloneWithModel(requestedModel: string): OpenAIResponsesAdapter {
+    const model = resolveClonedModel(requestedModel, this.catalogIdentity, 'openai_responses', this.baseUrl);
     return new OpenAIResponsesAdapter(
       this.apiKey,
       model,

@@ -6,6 +6,7 @@ import type { AttentionItem,AttentionAction } from '../../../../shared/assistant
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { ChevronDown, CircleDot, RefreshCw, Settings2, X } from 'lucide-react';
 import { api } from '../../api';
+import { getDesktopApi } from '../../shared/desktop';
 import type { ThreadRecord } from '../../api/types';
 import { useLocale } from '../../contexts/LocaleContext';
 import { useAssistantWorkspace } from '../../hooks/useAssistantWorkspace';
@@ -32,6 +33,10 @@ export function AssistantPage() {
   const assistantMessages=useMemo(()=>[...(morningMessages??[]),...(testMessages??[])],[morningMessages,testMessages]);
   const assistantContent=<><AssistantSecureInputs/><AssistantBriefConversation state={inbox.state} controls={controls} onApprove={input=>{void inbox.approve(input);}} onRefuse={draft=>{void inbox.refuse(draft);}}/>{inbox.error&&<p role="alert" className="mt-3 text-xs text-[var(--c-text-secondary)]">{t.assistantInbox.errors[inbox.error]??t.assistantInbox.errors.failed}</p>}</>;
   const hasAssistantMessages=Boolean(assistantMessages.length||inbox.state?.briefs.length||inbox.state?.items.length||inbox.state?.outbox.length);
+  const inboxKnown = inbox.state !== null || inbox.error !== null || (chatVisible && typeof getDesktopApi()?.getAssistantState !== 'function');
+  const workspaceKnown = chatVisible && !data.reading && (data.overview !== null || data.errors.assistant === true);
+  const [assistantEntryReady, setAssistantEntryReady] = useState(false);
+  useEffect(() => { if (inboxKnown && workspaceKnown) setAssistantEntryReady(true); }, [inboxKnown, workspaceKnown]);
 
   const [thread, setThread] = useState<ThreadRecord>();
   const [failed, setFailed] = useState(false);
@@ -63,6 +68,6 @@ export function AssistantPage() {
   </div>;
   return <div data-testid="assistant-page" className="flex min-h-0 flex-1 flex-col bg-[var(--c-bg-page)]">
     {!thread ? <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-[var(--c-text-secondary)]"><p role={failed ? 'alert' : 'status'}>{failed ? labels.loadFailed : labels.loading}</p>{failed && <button type="button" className="flex items-center gap-2 rounded-lg border border-[var(--c-border)] px-4 py-2" onClick={() => void load()}><RefreshCw size={14}/>{t.assistant.refreshStatus}</button>}</div>
-      : <ChatShell assistantFocusKey={location.state?.assistantMorningFocus&&morningMessages?.length?location.key:undefined} onAssistantFocusHandled={()=>navigate('/assistant',{replace:true,state:{...location.state,assistantMorningFocus:false}})} threadId={ASSISTANT_THREAD_ID} initialThread={thread} onInitialViewReady={onInitialViewReady} emptyContent={workspace} conversationHeader={compactCard} assistantContent={assistantContent} assistantHasMessages={hasAssistantMessages} assistantMessages={assistantMessages} draftRequest={draftRequest} hideObservationControls />}
+      : <ChatShell assistantFocusKey={location.state?.assistantMorningFocus&&morningMessages?.length?location.key:undefined} onAssistantFocusHandled={()=>navigate('/assistant',{replace:true,state:{...location.state,assistantMorningFocus:false}})} threadId={ASSISTANT_THREAD_ID} initialThread={thread} onInitialViewReady={onInitialViewReady} emptyContent={workspace} conversationHeader={compactCard} assistantContent={assistantContent} assistantHasMessages={hasAssistantMessages} assistantEntryPending={!assistantEntryReady} assistantMessages={assistantMessages} draftRequest={draftRequest} hideObservationControls />}
   </div>;
 }

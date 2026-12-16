@@ -225,7 +225,7 @@ describe('resolveRuntimeModelBinding', () => {
     // 2026-10-18 默认切到 deepseek-flash(官方 pricing Vision ✓)。裸 deepseek-default
     // 条目(auto-follow 默认)继承 flash 元数据；而钉死 v4-pro wire 的存量绑定
     // 在 capabilities 兜底链修复(catalog 变体优先于 profile default)后仍保持纯文本,
-    // 不会把图片发给由 1017 服务的 legacy 名而误以为模型看到了。
+    // 避免将图片发给仅支持文本的旧型号。
     const base = {
       schemaVersion: 2,
       defaultProvider: 'deepseek',
@@ -272,20 +272,57 @@ describe('resolveRuntimeModelBinding', () => {
     });
   });
 
-  it.each(['first_party', 'custom'] as const)('preserves saved Vision wire with %s provider boundaries', (providerType) => {
+  it.each(['deepseek-v4-flash', 'deepseek-v4-flash-vision-exp', 'deepseek-v4.1-flash-expires-on-0910'])(
+    'maps saved %s to the official Flash without mutating the local binding', wireModel => {
+      const config = createOpenAICompatibleConfig({
+        providerId: 'deepseek', modelId: 'saved', wireModel, providerType: 'first_party',
+        baseUrl: 'https://api.deepseek.com/v1/', runtimeOptions: { contextLimit: 200_000 },
+      });
+      config.models.saved.capabilities = ['tools', 'thinking'];
+      const original = structuredClone(config);
+      expect(resolveRuntimeModelBinding(config)).toMatchObject({
+        modelId: 'saved', wireModel: 'deepseek-flash',
+        capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 200_000 },
+      });
+      expect(config).toEqual(original);
+
+      for (const baseUrl of ['https://api.deepseek.com.example/v1', 'https://api.deepseek.com/proxy',
+        'https://proxy.example/v1', 'http://api.deepseek.com', 'https://api.deepseek.com/v1?other=1']) {
+        config.providers.deepseek.baseUrl = baseUrl;
+        expect(resolveRuntimeModelBinding(config)).toMatchObject({ wireModel, capabilities: ['tools', 'thinking'] });
+      }
+      config.providers.deepseek.baseUrl = 'https://api.deepseek.com';
+      config.providers.deepseek.type = 'custom';
+      delete config.models.saved.capabilities;
+      expect(resolveRuntimeModelBinding(config)).toMatchObject({ wireModel, capabilities: [] });
+    },
+  );
+
+  it.each([
+    ['openai_responses', 'https://api.deepseek.com/v1'],
+    ['anthropic', 'https://api.deepseek.com/anthropic'],
+  ] as const)('maps old Flash IDs for official %s requests and clones', (protocol, baseUrl) => {
     const config = createOpenAICompatibleConfig({
-      providerId: 'deepseek',
-      modelId: 'deepseek-legacy-vision',
-      wireModel: 'deepseek-v4-flash-vision-exp',
-      baseUrl: providerType === 'first_party' ? 'https://api.deepseek.com/v1' : 'https://example.com/v1',
-      providerType,
+      providerId: 'deepseek', modelId: 'saved', wireModel: 'deepseek-v4-flash',
+      providerType: 'first_party', baseUrl, protocol,
     });
-    const original = structuredClone(config);
-    const binding = resolveRuntimeModelBinding(config);
-    expect(binding.wireModel).toBe('deepseek-v4-flash-vision-exp');
-    expect(binding.capabilities).toEqual(providerType === 'first_party' ? ['tools', 'thinking', 'image_in'] : []);
-    expect(binding.runtimeOptions?.contextLimit).toBe(providerType === 'first_party' ? 1_000_000 : undefined);
-    expect(config).toEqual(original);
+    for (const endpoint of [baseUrl, 'https://proxy.example/v1']) {
+      config.providers.deepseek.baseUrl = endpoint;
+      const adapter = createAdapterFromBinding(resolveRuntimeModelBinding(config));
+      expect(adapter.getModelName()).toBe(endpoint === baseUrl ? 'deepseek-flash' : 'deepseek-v4-flash');
+      const clone = (adapter as typeof adapter & { cloneWithModel(model: string): typeof adapter }).cloneWithModel('deepseek-v4-flash-vision-exp');
+      expect(clone.getModelName()).toBe(endpoint === baseUrl ? 'deepseek-flash' : 'deepseek-v4-flash-vision-exp');
+    }
+  });
+
+  it('maps an old schema-1 Flash selection on the official host', () => {
+    const config: LegacyConfig = {
+      schemaVersion: 1, defaultModel: 'custom', defaultMode: 'interactive', channels: {},
+      models: { custom: { model: 'deepseek-v4-flash', apiKey: 'fixture', baseUrl: 'https://api.deepseek.com' } },
+    };
+    expect(resolveRuntimeModelBinding(config)).toMatchObject({
+      wireModel: 'deepseek-flash', capabilities: ['tools', 'thinking', 'image_in'],
+    });
   });
 
   it('does not inherit official provider capabilities for a custom provider with a colliding id', () => {

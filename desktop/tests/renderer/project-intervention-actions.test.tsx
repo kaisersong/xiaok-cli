@@ -3,10 +3,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import type { ProjectFullDetail } from '../../renderer/src/hooks/useKSwarmClient';
 
-const { mockGetProjectFullDetail, mockContinueProject, mockCreateThread } = vi.hoisted(() => ({
+const { mockGetProjectFullDetail, mockContinueProject, mockCreateThread, mockProxyGet, mockProxyPost } = vi.hoisted(() => ({
   mockGetProjectFullDetail: vi.fn(),
   mockContinueProject: vi.fn(),
   mockCreateThread: vi.fn(),
+  mockProxyGet: vi.fn(),
+  mockProxyPost: vi.fn(),
 }));
 
 vi.mock('../../renderer/src/contexts/KSwarmContext', () => ({
@@ -37,7 +39,10 @@ vi.mock('../../renderer/src/components/projects/DeliverableView', () => ({
   DeliverableView: () => <div>deliverables</div>,
 }));
 vi.mock('../../renderer/src/shared/desktop', () => ({
-  getDesktopApi: () => ({}),
+  getDesktopApi: () => ({
+    kswarmProxyGet: mockProxyGet,
+    kswarmProxyPost: mockProxyPost,
+  }),
 }));
 vi.mock('../../renderer/src/api', () => ({
   api: {
@@ -398,5 +403,103 @@ describe('project intervention actions', () => {
     const stored = JSON.parse(window.sessionStorage.getItem('xiaok.swarmContinueContext') || '{}');
     expect(stored.strategy).toBe('resume_workflow');
     expect(stored.resumeWorkflowRunId).toBe('wf-run-1');
+  });
+
+  describe('confirm delivery (ready_to_deliver)', () => {
+    const readyToDeliver = {
+      reason: 'ready_to_deliver',
+      headline: '可以交付',
+      message: '全部任务已完成，请确认交付以生成交付物。',
+      primaryTaskId: null,
+      primaryTaskTitle: null,
+      primaryAction: { id: 'confirm_delivery', label: '确认交付', strategy: 'confirm_delivery' },
+    } as any;
+
+    function gateSnapshot(userActions: Array<{ action: string; deliverableId?: string }>, conditionSummaries: unknown[] = []) {
+      return {
+        ok: true,
+        snapshot: {
+          projectId: 'proj-intervention',
+          phase: 'ready_to_deliver',
+          counts: {},
+          conditionSummaries,
+          artifacts: [],
+          userActions,
+        },
+      };
+    }
+
+    it('approves the candidate final deliverable via the deliverables-tab approve endpoint instead of continue', async () => {
+      mockProxyGet.mockResolvedValue(gateSnapshot([{ action: 'approve_final_deliverable', deliverableId: 'fd-525a46f2437f0af9' }]));
+      mockProxyPost.mockResolvedValue({ ok: true, finalDeliverable: { status: 'approved' } });
+      renderProjectDetail(interventionDetail(readyToDeliver));
+
+      fireEvent.click(await screen.findByRole('button', { name: '确认交付' }));
+
+      expect(await screen.findByText('已确认交付。')).toBeInTheDocument();
+      expect(mockContinueProject).not.toHaveBeenCalled();
+      expect(mockProxyGet).toHaveBeenCalledWith('/projects/proj-intervention/gate-snapshot');
+      expect(mockProxyPost).toHaveBeenCalledTimes(1);
+      expect(mockProxyPost).toHaveBeenCalledWith(
+        '/projects/proj-intervention/final-deliverables/fd-525a46f2437f0af9/approve',
+        expect.objectContaining({ approvalIdempotencyKey: expect.stringMatching(/^desktop-ui-fd-525a46f2437f0af9-\d+$/) }),
+      );
+    });
+
+    it('explains when there is no candidate deliverable and does not call approve or continue', async () => {
+      mockProxyGet.mockResolvedValue(gateSnapshot([]));
+      renderProjectDetail(interventionDetail(readyToDeliver));
+
+      fireEvent.click(await screen.findByRole('button', { name: '确认交付' }));
+
+      expect(await screen.findByText('没有找到可确认的候选交付物，请到「产物」页查看交付状态。')).toBeInTheDocument();
+      expect(mockProxyPost).not.toHaveBeenCalled();
+      expect(mockContinueProject).not.toHaveBeenCalled();
+    });
+
+    it('explains blocking review conditions when the gate snapshot withholds approval', async () => {
+      mockProxyGet.mockResolvedValue(gateSnapshot([], [
+        { conditionId: 'c1', severity: 'high', status: 'open', blocking: true },
+        { conditionId: 'c2', severity: 'low', status: 'resolved', blocking: true },
+      ]));
+      renderProjectDetail(interventionDetail(readyToDeliver));
+
+      fireEvent.click(await screen.findByRole('button', { name: '确认交付' }));
+
+      expect(await screen.findByText('还有 1 个阻断条件未解决，暂时不能确认交付。请到「产物」页查看。')).toBeInTheDocument();
+      expect(mockProxyPost).not.toHaveBeenCalled();
+      expect(mockContinueProject).not.toHaveBeenCalled();
+    });
+
+    it('reports an unreadable gate snapshot without claiming delivery', async () => {
+      mockProxyGet.mockResolvedValue(null);
+      renderProjectDetail(interventionDetail(readyToDeliver));
+
+      fireEvent.click(await screen.findByRole('button', { name: '确认交付' }));
+
+      expect(await screen.findByText('暂时无法读取交付确认状态，未执行确认交付。请稍后重试。')).toBeInTheDocument();
+      expect(mockProxyPost).not.toHaveBeenCalled();
+    });
+
+    it('points to the deliverables-tab approval entry when approve fails', async () => {
+      mockProxyGet.mockResolvedValue(gateSnapshot([{ action: 'approve_final_deliverable', deliverableId: 'fd-1' }]));
+      mockProxyPost.mockResolvedValue(null);
+      renderProjectDetail(interventionDetail(readyToDeliver));
+
+      fireEvent.click(await screen.findByRole('button', { name: '确认交付' }));
+
+      expect(await screen.findByText('确认交付失败，交付物仍是候选状态。请到「产物」页使用「等待最终确认」重试。')).toBeInTheDocument();
+      expect(mockContinueProject).not.toHaveBeenCalled();
+    });
+  });
+
+  it('shows an explicit message when continue returns task_not_found instead of the generic retry text', async () => {
+    mockContinueProject.mockResolvedValue({ ok: false, error: 'task_not_found', status: 404 });
+    renderProjectDetail(interventionDetail());
+
+    fireEvent.click(await screen.findByRole('button', { name: '继续推进' }));
+
+    expect(await screen.findByText(/继续推进没有找到可推进的任务/)).toBeInTheDocument();
+    expect(screen.queryByText('继续推进失败，请稍后重试。')).not.toBeInTheDocument();
   });
 });

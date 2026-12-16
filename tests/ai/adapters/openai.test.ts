@@ -1729,6 +1729,35 @@ describe('OpenAIAdapter', () => {
     },
   );
 
+  it.each(['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp', 'deepseek-v4.1-flash-expires-on-0910'])(
+    'sends images and tools to Flash 1214 for %s', async model => {
+      const adapter = createAdapterFromBinding(resolveRuntimeModelBinding({
+        schemaVersion: 2, defaultMode: 'interactive', defaultProvider: 'deepseek', defaultModelId: 'deepseek-default',
+        providers: { deepseek: { type: 'first_party', protocol: 'openai_legacy', apiKey: 'fixture' } },
+        models: { 'deepseek-default': { provider: 'deepseek', model, label: 'Saved Flash' } },
+        channels: {},
+      }));
+      const request = await captureChatCompletionRequest(adapter, [
+        { name: 'inspect', description: 'Inspect', inputSchema: { type: 'object', properties: {} } },
+      ], [{ role: 'user', content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } },
+      ] }]);
+      expect(request.model).toBe('deepseek-flash');
+      expect(request.tools?.[0].function.name).toBe('inspect');
+      expect(request.messages.at(-1)?.content).toContainEqual({
+        type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' },
+      });
+    },
+  );
+
+  it('uses the canonical Flash model for an official subagent override only', () => {
+    for (const baseUrl of ['https://api.deepseek.com/v1', 'https://proxy.example/v1']) {
+      const adapter = createTestAdapter({ wireModel: 'deepseek-v4-pro', baseUrl, providerId: 'deepseek', providerType: 'first_party' });
+      const clone = adapter.cloneWithModel('deepseek-v4-flash');
+      expect(clone.getModelName()).toBe(baseUrl === 'https://api.deepseek.com/v1' ? 'deepseek-flash' : 'deepseek-v4-flash');
+    }
+  });
+
   it.each(OLD_MODEL_EFFORT_CONFIGS.filter(entry => resolveRuntimeModelBinding(entry.config).protocol === 'openai_legacy'))('constructs a valid completion request from a strength-free old config: $name', async ({ config, wireModel, effort }) => {
     const adapter = createAdapterFromBinding(resolveRuntimeModelBinding(config));
     const request = await captureChatCompletionRequest(adapter);

@@ -39,6 +39,7 @@ import { isRepetitionStopEvent, sanitizeUserFacingErrorMessage } from '../lib/er
 import { parseScheduledTaskPromptDisplay } from '../lib/scheduled-task-prompt-display';
 import { recoverForDisplay } from '../lib/recover-for-display';
 import { conversationOpenAt } from '../lib/conversation-open';
+import { recordChatOpenPathPerf } from '../lib/chat-open-path-perf';
 import { ScheduledRunHistory } from './ScheduledRunHistory';
 import type { TaskPublicPresentation } from '../../../shared/task-history';
 import { fileBasename, isAbsoluteFilePath, toFileUrl } from '../lib/file-path';
@@ -325,7 +326,7 @@ async function createGoalAwareTaskWithRetry<T>(action: () => Promise<T>): Promis
   }
 }
 
-export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyContent, conversationHeader, assistantContent, assistantHasMessages, assistantMessages, assistantFocusKey, onAssistantFocusHandled, draftRequest, hideObservationControls: hideObservationControlsOverride }: {
+export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyContent, conversationHeader, assistantContent, assistantHasMessages, assistantEntryPending, assistantMessages, assistantFocusKey, onAssistantFocusHandled, draftRequest, hideObservationControls: hideObservationControlsOverride }: {
   threadId?: string;
   initialThread?: ThreadRecord;
   onInitialViewReady?: () => void;
@@ -333,6 +334,7 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
   conversationHeader?: React.ReactNode;
   assistantContent?: React.ReactNode;
   assistantHasMessages?: boolean;
+  assistantEntryPending?: boolean;
   assistantMessages?:AssistantMessage[];
   assistantFocusKey?: string;
   onAssistantFocusHandled?:()=>void;
@@ -389,6 +391,7 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
   const [repetitionStopped, setRepetitionStopped] = useState(false);
   const repetitionRequestRef = useRef<{ text: string; files?: Array<{ filePath: string; name: string }> } | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [historyPending, setHistoryPending] = useState(true);
   const olderHistoryRef = useRef<{ remaining: string[]; loading: boolean }>({ remaining: [], loading: false });
   const [olderHistory, setOlderHistory] = useState({ remaining: 0, loading: false, error: '' });
   const assistantTimeline=useMemo(()=>taskId===ASSISTANT_CHAT_THREAD&&assistantMessages?mergeAssistantMessages(messages,assistantMessages):messages,[taskId,messages,assistantMessages]);
@@ -1443,6 +1446,12 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
 
     // Increment mount generation to cancel any in-flight async from prior effect run
     const gen = ++mountGenRef.current;
+    const openPathStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    recordChatOpenPathPerf('desktop_chat_open_path_start', 0, {
+      taskId,
+      openRequest: openRequest ?? null,
+      gen,
+    });
     const capturedIntent = goalAttemptRef.current;
     const capturedSource = displaySourceRef.current;
     const loadScopeCurrent = () => mountGenRef.current === gen && liveRenderScope.current === renderScope
@@ -1482,7 +1491,9 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
     clearUiPreviews();
     setResult(null);
     // Skeleton first: historical body waits for current authorization.
+    // A cleared transcript is not an empty assistant home.
     setMessages([]);
+    setHistoryPending(true);
     olderHistoryRef.current = { remaining: [], loading: false };
     setOlderHistory({ remaining: 0, loading: false, error: '' });
     repetitionRequestRef.current = null;
@@ -1545,6 +1556,21 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
         const matchingCache = cached?.pageIds.length === pageIds.length && pageIds.every((id, index) => id === cached.pageIds[index])
           ? cached : undefined;
         const cachedEarlier = matchingCache?.earlier ?? [];
+        recordChatOpenPathPerf('desktop_chat_open_get_thread', typeof performance !== 'undefined' ? performance.now() - openPathStartedAt : 0, {
+          taskId,
+          cacheHit: Boolean(matchingCache),
+          pageSize: pageIds.length,
+        });
+        // Authorized by Main (getThread resolved): paint session cache before latest recover.
+        // Must stay after authorization — never paint cached body before this point.
+        if (matchingCache && (matchingCache.earlier.length || matchingCache.latest.length) && !initialPrompt && !refreshing) {
+          setMessages([...matchingCache.earlier, ...matchingCache.latest]);
+          recordChatOpenPathPerf('desktop_chat_open_cache_first_paint', typeof performance !== 'undefined' ? performance.now() - openPathStartedAt : 0, {
+            taskId,
+            earlierCount: matchingCache.earlier.length,
+            latestCount: matchingCache.latest.length,
+          });
+        }
         const missingTaskIds: string[] = [];
         const unavailableMessage = (): ChatMessage => ({
           id: 'history-unavailable', role: 'assistant', content: t.chatShell.historyUnavailable(missingTaskIds.join(', ')),
@@ -1666,6 +1692,7 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
         }
         initialization.succeeded = true;
         setComposeReadyScope(renderScope);
+        setHistoryPending(false);
         if (onInitialViewReady) {
           initialViewFrame = window.requestAnimationFrame(() => {
             initialViewTimer = setTimeout(() => {
@@ -1729,12 +1756,14 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
         if (assistantRecoveryDraft && draftPrompt) setPrompt(draftPrompt);
         initialization.succeeded = true;
         setComposeReadyScope(renderScope);
+        setHistoryPending(false);
         onInitialViewReady?.();
       }
     }).catch((err) => {
       if (loadCurrent()) {
         paintedThreadHistory.delete(taskId);
         setComposeReadyScope(null);
+        setHistoryPending(false);
         setLoadError(t.chatShell.threadLoadFailed);
         setStatus('failed');
       }
@@ -2513,6 +2542,8 @@ export function ChatShell({ threadId, initialThread, onInitialViewReady, emptyCo
         conversationHeader={conversationHeader}
         assistantContent={assistantContent??(isAssistantThread(taskId)&&taskId!==ASSISTANT_CHAT_THREAD&&taskId!==LEGACY_ASSISTANT_CHAT_THREAD?<AssistantWorkOutbox taskId={thread?.currentTaskId}/>:undefined)}
         assistantHasMessages={assistantHasMessages}
+        historyPending={historyPending}
+        assistantEntryPending={assistantEntryPending}
         assistantFocusKey={assistantFocusKey}
         onAssistantFocusHandled={onAssistantFocusHandled}
         activityContent={taskId ? <ConversationActivityPanel key={taskId} threadId={taskId} onNativeCoverage={setNativeActivityCoverage} /> : undefined}
