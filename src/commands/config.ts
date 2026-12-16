@@ -1,9 +1,10 @@
-import {getCredentialStore,setCredentialStore} from '../utils/system-credentials.js';
+import {ProtectedJsonFile} from '../utils/protected-json.js';
+import {getCredentialStore,setCredentialStore,sessionCredentials} from '../utils/system-credentials.js';
 import {defaultKimDecisionRuntime} from '../ai/kim/runtime.js';
 import { isKimiCodingRuntimeModel } from '../ai/providers/kimi-models.js';
 import type { Command } from 'commander';
 import type { ModelConfigEntry, ProviderConfig, ProviderModelVariant } from '../ai/providers/types.js';
-import { loadConfig, saveConfig } from '../utils/config.js';
+import { loadConfig, saveConfig, getConfigPath } from '../utils/config.js';
 import { getProviderModelVariant, getProviderProfile, listProviderProfiles } from '../ai/providers/registry.js';
 import {
   resolveSystemOneConfig,
@@ -123,6 +124,14 @@ function ensureDefaultModelForProvider(
 
 export function registerConfigCommands(program: Command): void {
   const config = program.command('config').description('管理 xiaok 工作台配置');
+
+  if(process.platform==='darwin')config.command('migrate-keychain')
+    .description('迁移主配置中的旧钥匙串凭证，macOS 可能逐条要求授权')
+    .action(()=>{
+      if(getCredentialStore()!=='keychain')throw Error('仅钥匙串模式需要执行此命令');
+      new ProtectedJsonFile(getConfigPath(),sessionCredentials(()=>true)).read();
+      console.log('已检查主配置并迁移旧钥匙串凭证。');
+    });
 
   const configSet = config.command('set').description('设置配置项');
   configSet.command('credential-store <mode>').description('凭证存储：file（默认）或 keychain')

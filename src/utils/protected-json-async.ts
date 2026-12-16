@@ -1,3 +1,4 @@
+import {macCredentialOperation} from "./mac-credential-session.js";
 import {Worker} from 'node:worker_threads';
 import {resolve} from 'node:path';
 import {ProtectedJsonFile,protectedJsonDigest} from './protected-json.js';
@@ -14,6 +15,7 @@ export function readProtectedJsonSync(file:string){return readProtectedJsonVersi
 function operate(file:string,operation:'read'|'save',value?:unknown,expectedHash?:string,signal?:AbortSignal):Promise<Versioned>{
   signal?.throwIfAborted();
   if(!isMain()) {if(operation==='read')return Promise.resolve(readProtectedJsonVersionedSync(file));const store=new ProtectedJsonFile(file),receipt=store.save(value,expectedHash,()=>signal?.throwIfAborted());return Promise.resolve({value:structuredClone(value) as Record<string,unknown>,...receipt});}
+  if(process.platform==="darwin")return macCredentialOperation({file,operation,value,expectedHash},signal);
   return new Promise((accept,reject)=>{const state=new Int32Array(new SharedArrayBuffer(4));const worker=new Worker(new URL('./credential-worker.js',import.meta.url),{workerData:{file,operation,value,expectedHash,state:state.buffer}});let settled=false;
     const finish=(error?:Error,result?:Versioned)=>{if(settled)return;settled=true;signal?.removeEventListener('abort',abort);void worker.terminate();if(error)reject(error);else accept(result!);};
     const abort=()=>{if(Atomics.compareExchange(state,0,0,1)===0)finish(Error('credential_cancelled'));};
