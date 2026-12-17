@@ -11,7 +11,7 @@ interface Sealed {version:1;entries:Ref[]}
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 function backendFailure(error:unknown):never{
-  if(error instanceof Error&&/^credential_(config_busy|config_changed|config_corrupt|path_unsafe|store_full|worker_required)$/.test(error.message))throw error;
+  if(error instanceof Error&&/^credential_(config_busy|config_changed|config_corrupt|path_unsafe|store_full|migration_required|worker_required)$/.test(error.message))throw error;
   throw Error('credential_store_unavailable');
 }
 export const protectedJsonDigest=(file:string)=>existsSync(file)?hash(readFileSync(file,'utf8')):'missing';

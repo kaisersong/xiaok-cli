@@ -91,6 +91,7 @@ import {resolveDesktopServiceScope} from './desktop-service-scope.js';
 import {resolveDesktopMainIdentity,mainDshScopeAvailable} from './desktop-main-identity.js';
 import {prepareCollaborationRoomDefaults} from './collaboration-room-defaults.js';
 import { resolveKSwarmProjectWorkerCapacity } from './kswarm-execution-clock.js';
+import { registerCredentialMigrationPrompt, retryCredentialUnlock } from '../../src/utils/mac-credential-session.js';
 import { app, safeStorage, BrowserWindow, dialog, ipcMain, session, shell, nativeImage, Menu, powerMonitor, screen } from 'electron';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -929,7 +930,30 @@ async function createInitialWindowResources(): Promise<BrowserWindow> {
     },
   });
 
-  await loadConfig();await readProtectedJson(join(dataRoot,'connectors.json'));
+  for(;;){
+    try{
+      await loadConfig();
+      await readProtectedJson(join(dataRoot,'connectors.json'));
+      break;
+    }catch(error){
+      if(process.platform!=='darwin'||!(error instanceof Error))throw error;
+      if(error.message==='credential_migration_required'){
+        app.quit();
+        return window;
+      }
+      if(error.message!=='credential_store_unavailable')throw error;
+      const zh=app.getLocale().toLowerCase().startsWith('zh');
+      const result=await dialog.showMessageBox({
+        type:'warning',defaultId:0,cancelId:0,
+        message:zh?'无法读取启动所需的凭证':'Startup credentials are unavailable',
+        detail:zh?'请检查钥匙串是否已解锁。已迁移的凭证会保留，重试时无需重新导入。':
+          'Check that your keychain is unlocked. Retrying keeps credentials already migrated.',
+        buttons:zh?['退出','重试']:['Quit','Retry'],
+      });
+      if(result.response!==1){app.quit();return window;}
+      await retryCredentialUnlock();
+    }
+  }
   let credentialInputs:ReturnType<typeof createCredentialInputOwner>|undefined;
   const executionCoordinator = new DesktopExecutionCoordinator({ backgroundCapacity: 1, projectControlCapacity: 1, projectWorkerCapacity: resolveKSwarmProjectWorkerCapacity((await loadConfig()).kswarm?.maxConcurrentTasks) });
   let managedPythonCommand: string | undefined;
@@ -2490,6 +2514,17 @@ if (packagedKimiSmokeResultPath) {
   });
   app.whenReady().then(async () => {
     debugMain('app:whenReady');
+    if(process.platform==='darwin')registerCredentialMigrationPrompt(async()=>{
+      const zh=app.getLocale().toLowerCase().startsWith('zh');
+      const result=await dialog.showMessageBox({
+        type:'question',defaultId:0,cancelId:0,
+        message:zh?'迁移旧钥匙串凭证？':'Migrate older Keychain credentials?',
+        detail:zh?'旧凭证分别受 macOS 保护，迁移时可能逐条询问。已迁移的凭证将使用当前存储设置，钥匙串模式下共用一个主密钥。文件模式不加密。若启动需要这些凭证，跳过将退出应用。':
+          'macOS may ask about each old item during migration. Migrated credentials use your current storage setting and share one master key in Keychain mode. File mode is unencrypted. Skipping will quit the app if startup requires these credentials.',
+        buttons:zh?['暂不迁移','开始迁移']:['Not now','Migrate'],
+      });
+      return result.response===1;
+    });
     const protocolRegistered = registerIntentBrokerProtocolClient(app, {
       platform: process.platform,
       execPath: process.execPath,

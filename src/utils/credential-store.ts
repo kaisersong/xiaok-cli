@@ -1,3 +1,4 @@
+import type {MacKeychainVault,SealedVault} from './mac-keychain-vault.js';
 import {constants,existsSync,lstatSync,realpathSync,mkdirSync,openSync,closeSync,fstatSync,fchmodSync,readFileSync,writeFileSync,renameSync,rmSync,fsyncSync,type Stats} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -5,7 +6,7 @@ import {spawnSync} from 'node:child_process';
 import type {CredentialBackend} from './system-credentials.js';
 
 export type CredentialStoreKind='file'|'keychain';
-type State={version:1;backend:CredentialStoreKind;entries:Record<string,string>};
+type State=SealedVault|{version:1;backend:CredentialStoreKind;entries:Record<string,string>};
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const empty=():State=>({version:1,backend:'file',entries:{}});
 function fail(code:string):never{throw Error('credential_'+code);}
@@ -45,7 +46,7 @@ function protectKnownPath(path:string,directory:boolean):void{
 
 /** One private atomic vault. The config still holds only owner/field-bound UUIDs. */
 export class CredentialStore implements CredentialBackend{
-  constructor(private readonly configRoot:string,private readonly keychain:CredentialBackend){
+  constructor(private readonly configRoot:string,private readonly keychain:CredentialBackend,private readonly vault?:MacKeychainVault){
     if((process as NodeJS.Process&{type?:string}).type==='browser')fail('worker_required');
   }
   private directory(create:boolean):string|undefined{
@@ -80,6 +81,11 @@ export class CredentialStore implements CredentialBackend{
   private read(root?:string):State{
     root??=this.directory(false);if(!root)return empty();const text=this.text(join(root,'store.json'),root);if(text===undefined)return empty();
     let raw:unknown;try{raw=JSON.parse(text);}catch{fail('config_corrupt');}
+    if(object(raw)&&raw.version===2){
+      if(Object.keys(raw).sort().join(',')!=='backend,keyId,sealed,version'||raw.backend!=='keychain'||
+         typeof raw.keyId!=='string'||!UUID.test(raw.keyId)||typeof raw.sealed!=='string')fail('config_corrupt');
+      return raw as SealedVault;
+    }
     if(!object(raw)||Object.keys(raw).sort().join(',')!=='backend,entries,version'||raw.version!==1||!['file','keychain'].includes(String(raw.backend))||!object(raw.entries))fail('config_corrupt');
     for(const [id,value] of Object.entries(raw.entries))if(!UUID.test(id)||typeof value!=='string')fail('config_corrupt');
     if(raw.backend==='keychain'&&Object.keys(raw.entries).length)fail('config_corrupt');
@@ -136,30 +142,62 @@ export class CredentialStore implements CredentialBackend{
     finally{try{guard();if(JSON.parse(this.text(owner,lock)??'').nonce===nonce){rmSync(owner);rmSync(lock,{recursive:true});}}catch{/* Unverifiable locks remain closed. */}}
   }
   kind():CredentialStoreKind{return this.read().backend;}
+  private entries(state:State,root:string):Record<string,string>{
+    if(state.version===1)return state.entries;
+    if(!this.vault)fail('store_unavailable');
+    const values=this.vault.open(state,root);
+    if(!object(values)||Object.entries(values).some(([id,v])=>!UUID.test(id)||typeof v!=='string'))fail('config_corrupt');
+    return values;
+  }
+  private persist(state:State,root:string,guard:()=>void,entries:Record<string,string>):void{
+    const next=state.backend==='keychain'&&this.vault
+      ?this.vault.seal(entries,root,state.version===2?state.keyId:undefined)
+      :{version:1 as const,backend:state.backend,entries};
+    this.write(root,next,guard);
+  }
   get(id:string):string|null{
-    if(!UUID.test(id))fail('invalid_input');const state=this.read();
-    if(state.backend==='keychain')return this.nativeGet(id);
-    if(Object.hasOwn(state.entries,id))return state.entries[id]!;
-    return this.locked((current,root,guard)=>{
-      if(current.backend==='keychain')return this.nativeGet(id);
-      if(Object.hasOwn(current.entries,id))return current.entries[id]!;
-      const legacy=this.nativeGet(id);if(legacy===null)return null;
-      current.entries[id]=legacy;this.write(root,current,guard);return legacy;
+    if(!UUID.test(id))fail('invalid_input');
+    const root=this.directory(false),state=this.read(root);
+    if(state.backend==='keychain'&&!this.vault){
+      if(state.version===2)fail('store_unavailable');
+      return this.nativeGet(id);
+    }
+    if(root){
+      const values=this.entries(state,root);
+      if(Object.hasOwn(values,id))return values[id]!;
+    }
+    return this.locked((current,dir,guard)=>{
+      const values=this.entries(current,dir);
+      if(Object.hasOwn(values,id))return values[id]!;
+      if(current.backend==='keychain'&&!this.vault)return this.nativeGet(id);
+      if(this.vault&&!this.vault.allowLegacy(current.backend))fail('migration_required');
+      const legacy=this.nativeGet(id);
+      if(legacy===null)return null;
+      values[id]=legacy;
+      this.persist(current,dir,guard,values);
+      return legacy;
     });
   }
   put(id:string,value:string):void{
     if(!UUID.test(id)||typeof value!=='string')fail('invalid_input');
     this.locked((state,root,guard)=>{
-      if(state.backend==='keychain'){this.nativePut(id,value);guard();return;}
-      state.entries[id]=value;this.write(root,state,guard);
+      const values=this.entries(state,root);
+      if(state.backend==='keychain'&&!this.vault){this.nativePut(id,value);guard();return;}
+      values[id]=value;
+      this.persist(state,root,guard,values);
     });
   }
   select(kind:CredentialStoreKind):void{
     if(kind!=='file'&&kind!=='keychain')fail('invalid_input');
     this.locked((state,root,guard)=>{
       if(state.backend===kind)return;
-      if(kind==='keychain')for(const [id,value] of Object.entries(state.entries))this.nativePut(id,value);
-      this.write(root,{version:1,backend:kind,entries:{}},guard);
+      const values=this.entries(state,root);
+      if(kind==='keychain'&&this.vault){
+        this.write(root,this.vault.seal(values,root),guard);
+        return;
+      }
+      if(kind==='keychain')for(const [id,value] of Object.entries(values))this.nativePut(id,value);
+      this.write(root,{version:1,backend:kind,entries:state.version===2?values:{}},guard);
     });
   }
   private nativeGet(id:string):string|null{try{return this.keychain.get(id);}catch{fail('store_unavailable');}}

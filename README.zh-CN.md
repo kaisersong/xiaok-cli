@@ -131,6 +131,7 @@ CLI 记忆区分 `user`、`feedback`、`project`、`reference`。Desktop 还提�
 - **已发布 Desktop 安装包**：macOS Apple Silicon 与 Windows x64。正常使用安装版无需单独安装 Node.js。
 - Computer Use 需要 macOS 及对应辅助功能/屏幕权限。模型和外部服务凭据按实际使用能力配置。
 - CLI 凭据默认存入配置目录的私有文件 `credentials/store.json`，文件模式不宣称加密；macOS/Linux 目录为 0700、文件为 0600。可运行 `xiaok config set credential-store keychain` 显式选择系统凭据存储，旧钥匙串条目按需导入后保留。
+- 在 macOS 钥匙串模式下，凭证加密保存在本地，共用一个钥匙串主密钥。桌面端会先询问是否迁移旧凭证，迁移时 macOS 仍可能逐条请求授权。若启动需要这些凭证，跳过迁移将退出应用。CLI 可用 `xiaok config migrate-keychain` 迁移主配置。迁移前请同时升级桌面端和 CLI，旧版无法读取新格式。
 
 ### npm 安装
 
