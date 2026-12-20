@@ -12,7 +12,8 @@ import ts from 'typescript';
 // Reviewed 1.6.11 integrate: assistant readonly continuation / GLM catalog; both observed candidate functions remain byte-identical to 66c12f59.
 // Reviewed #285 desktop prompt disclosure: system prompt built per run and readonly material manifest; both observed candidate functions remain byte-identical to 9be601dc.
 // Flash 1214 model snapshot update. Both observed functions are byte-identical to 32a23da5.
-export const ORIGINAL_SERVICES_CANDIDATE_SOURCE_SHA256='77176687edf937fcb330e2ea5beb6e7c57e76b72464be1c9c7d8537faefaf7bf';
+// KSwarm runtime text task wait now wakes on task settlement instead of a fixed 500ms sleep. Both observed candidate functions remain byte-identical to 8ab371ba.
+export const ORIGINAL_SERVICES_CANDIDATE_SOURCE_SHA256='82c0616c1147eb0a5e7aa217adf4b999d9165646e1fabff5b1684e4958a6ac8c';
 const alias='__fixedOriginalCandidateObservation';
 const targets=[['runKSwarmHandoffTask','kswarm_direct'],['runWorkspaceProjectTask','room_project']];
 function prefix(url){
