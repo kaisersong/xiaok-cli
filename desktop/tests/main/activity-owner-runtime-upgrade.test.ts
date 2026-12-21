@@ -26,14 +26,21 @@ function config(node: string, sqlite: string, hash: string): ActivityOwnerConfig
   };
 }
 
-const current = config('24.22.3', '3.54.1', 'c'.repeat(64));
+const current = config('24.24.0', '3.54.1', 'c'.repeat(64));
 const previous = () => config('24.19.0', '3.53.3', 'b'.repeat(64));
+const previousSecurityPin = () => config('24.22.3', '3.54.1', 'b'.repeat(64));
 
 it('identifies the authenticated previous broker pin without accepting the previous owner', () => {
   const old = previous();
   expect(isActivityOwnerRuntimeUpgrade(current, old, activityOwnerConfigDigest(old))).toBe(true);
   expect(isActivityOwnerRuntimeUpgrade(current, old, activityOwnerConfigDigest(current))).toBe(false);
   expect(isActivityOwnerRuntimeUpgrade(current, current, activityOwnerConfigDigest(current))).toBe(false);
+});
+
+it('identifies the authenticated 24.22.3 broker pin as an upgrade to 24.24.0', () => {
+  const old = previousSecurityPin();
+  expect(isActivityOwnerRuntimeUpgrade(current, old, activityOwnerConfigDigest(old))).toBe(true);
+  expect(isActivityOwnerRuntimeUpgrade(current, old, activityOwnerConfigDigest(current))).toBe(false);
 });
 
 it('keeps profile, source, port and unrecognized version mismatches on the existing failure path', () => {

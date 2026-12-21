@@ -38,7 +38,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15, windows-2022]
-        node: ['22.22.1', '24']
+        node: ['22.24.0', '24.24.0']
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -54,7 +54,7 @@ jobs:
       - name: Prepare the fixed KSwarm test child Node
         uses: actions/setup-node@v4
         with:
-          node-version: '22.22.0'
+          node-version: '22.24.0'
       - name: Retain the absolute KSwarm test child executable
         id: ks_test_node
         run: node -e "require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, 'executable=' + process.execPath + '\n')"

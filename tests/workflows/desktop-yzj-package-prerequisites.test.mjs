@@ -21,10 +21,10 @@ function assertPreparedBeforePackaging(body,installStep,buildStep,packStep){
  assert.match(step,/working-directory: desktop/);
 }
 test('path tests keep the exact declared CLI minimum Node',()=>{
- assert.match(job('cross-platform-tests'),/node-version: ['"]22\.22\.1['"]/);
+ assert.match(job('cross-platform-tests'),/node-version: ['"]22\.24\.0['"]/);
 });
 test('packaging uses a fixed supported build toolchain without lowering the KSwarm floor',()=>{
- assert.match(job('windows-kimi-packaged-smoke'),/node-version: ['"]24\.16\.0['"]/);
+ assert.match(job('windows-kimi-packaged-smoke'),/node-version: ['"]24\.24\.0['"]/);
 });
 test('packaged smoke prepares the exact bundled CLI before its original build/package gates',()=>{
  assertPreparedBeforePackaging(job('windows-kimi-packaged-smoke'),'npm ci --ignore-scripts','Build desktop','Package Windows Kimi smoke app');

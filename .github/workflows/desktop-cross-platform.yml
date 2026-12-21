@@ -127,7 +127,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.22.1'
+          node-version: '22.24.0'
           cache: npm
           cache-dependency-path: |
             package-lock.json
@@ -246,7 +246,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.16.0'
+          node-version: '24.24.0'
           cache: npm
           cache-dependency-path: |
             package-lock.json

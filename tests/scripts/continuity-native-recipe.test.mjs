@@ -24,7 +24,7 @@ test('current false gates and historical records reconstruct original JSON while
  const recovered=Object.fromEntries(order.keys.map(name=>[name,Object.hasOwn(recipe,name)?recipe[name]:history[name]]));
  assert.equal(sha(JSON.stringify(recovered,null,2)+'\n'),order.originalSHA256);
  assert.equal(order.originalSHA256,'e17e0bcfb9ee1b577ef1d20813ce2d1f62b26469a968593e9fb9cab372dbd257');
- assert.equal(JSON.parse(fs.readFileSync(join(service,'package.json'),'utf8')).engines.node,'>=24.0.0');
+ assert.equal(JSON.parse(fs.readFileSync(join(service,'package.json'),'utf8')).engines.node,'>=24.0.0 <26 || >=26.15.1');
 });
 test('a modified source fragment cannot be accepted as the same original patch',async t=>{
  const root=clone(t),file=firstPart(root),bytes=fs.readFileSync(file);bytes[bytes.length-1]^=1;fs.writeFileSync(file,bytes);

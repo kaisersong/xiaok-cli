@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24.0.0" },
+  "engines": { "node": ">=24.0.0 <26 || >=26.15.1" },
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "start": "node src/server.mjs"

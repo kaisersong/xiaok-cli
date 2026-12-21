@@ -126,7 +126,7 @@ The CLI can ask about material delegation choices when interactive input is avai
 
 ### Requirements
 
-- **CLI:** Node.js **22.22.1+ (22.x), or 24+**.
+- **CLI:** Node.js **22.22.1+ (22.x), 24.x, 25.x, or 26.15.1+**. Node.js **26.0.0–26.15.0** is excluded because of CVE-2026-143945.
 - **Full source stack:** Node.js **22.22 or later** to satisfy KSwarm's engine requirement.
 - **Published Desktop packages:** macOS Apple Silicon and Windows x64. The installed app includes its host runtime; it does not need a separately installed Node.js for normal use.
 - Computer Use requires macOS and the relevant accessibility/screen permissions. Model and external-service credentials depend on the capabilities you use.

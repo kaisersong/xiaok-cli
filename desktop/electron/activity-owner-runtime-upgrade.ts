@@ -22,8 +22,10 @@ export function isActivityOwnerRuntimeUpgrade(
   const currentBroker = current.managedSources?.find(source => source.name === 'broker');
   const prior = previousBroker?.expectedHealth;
   const next = currentBroker?.expectedHealth;
-  if (!prior || !next || prior[nodeVersion] !== '24.19.0' || prior[sqliteVersion] !== '3.53.3'
-    || next[nodeVersion] !== '24.22.3' || next[sqliteVersion] !== '3.54.1') return false;
+  const previousPin = (prior?.[nodeVersion] === '24.19.0' && prior?.[sqliteVersion] === '3.53.3')
+    || (prior?.[nodeVersion] === '24.22.3' && prior?.[sqliteVersion] === '3.54.1');
+  if (!prior || !next || !previousPin
+    || next[nodeVersion] !== '24.24.0' || next[sqliteVersion] !== '3.54.1') return false;
 
   const oldHash = prior[executableHash];
   const newHash = next[executableHash];
