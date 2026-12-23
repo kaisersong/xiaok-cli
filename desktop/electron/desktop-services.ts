@@ -5735,6 +5735,50 @@ function kindFromFilename(filename: string): string {
 
 const kswarmTextExecutionClocks = new WeakMap<InProcessTaskRuntimeHost, { clock?: KSwarmExecutionClock; deadline?: number }>();
 
+/**
+ * Wait until the KSwarm text task reaches a terminal state, but never longer
+ * than `maxWaitMs` (the historical fixed polling interval). The task host
+ * closes a task's live subscribers when the task settles, so draining
+ * `subscribeTask` resolves as soon as the task is completed, failed or
+ * cancelled. Previously the loop always slept the full interval, which added
+ * ~500ms of latency after a fast planning run and left the initial-plan
+ * bootstrap (plan -> tasks -> activate-and-start) racing the 1s test budget on
+ * slower CI runners. Any subscription error falls back to the plain timer.
+ */
+async function waitForKSwarmRuntimeTaskProgress(
+  host: InProcessTaskRuntimeHost,
+  taskId: string,
+  maxWaitMs: number,
+): Promise<void> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timerDone: () => void = () => {};
+  const timerElapsed = new Promise<void>((resolve) => {
+    timerDone = resolve;
+    timer = setTimeout(resolve, maxWaitMs);
+  });
+  const taskSettled = (async () => {
+    try {
+      for await (const _event of host.subscribeTask(taskId, { signal: controller.signal })) {
+        // Drain events; the iterator finishes once the task is terminal.
+      }
+    } catch {
+      // Subscription unavailable or aborted: keep waiting on the timer only.
+      await timerElapsed;
+    }
+  })();
+  try {
+    await Promise.race([timerElapsed, taskSettled]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    // Settle the timer promise explicitly so a subscription-error fallback
+    // waiting on it can never hang after the timer has been cleared.
+    timerDone();
+    controller.abort();
+    await taskSettled;
+  }
+}
+
 async function runKSwarmRuntimeTextTask(
   host: InProcessTaskRuntimeHost,
   prompt: string,
@@ -5800,7 +5844,7 @@ async function runKSwarmRuntimeTextTask(
         }
         throw new Error(`desktop_task_${recovered.snapshot.status}: ${lastFailure}`);
       }
-      await new Promise(resolve => setTimeout(resolve, 500));
+      await waitForKSwarmRuntimeTaskProgress(host, created.taskId, 500);
     }
     if (retry) continue;
     await host.cancelTask(created.taskId);
