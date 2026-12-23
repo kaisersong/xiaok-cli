@@ -10,7 +10,8 @@ describe('Node support', () => {
 
   it.each([
     ['22.13.1', false], ['22.14.0', false], ['22.14.1', false], ['22.22.0', false], ['22.22.1', true],
-    ['24.0.0', true], ['24.21.0', true], ['22.12.0', false],
+    ['24.0.0', true], ['24.21.0', true], ['24.24.0', true], ['22.12.0', false],
+    ['26.0.0', true], ['26.15.0', true], ['26.15.1', true],
     ['22.5.0', false], ['20.19.2', false], ['v22.12.0', false],
     ['v22.14.0', false], ['v22.22.1', true], ['', true], ['invalid', true], ['22.14', true],
     ['22.14.0garbage', true],
@@ -30,6 +31,13 @@ describe('Node support', () => {
     ['linux', '22.22.1', false, false, false],
     ['linux', '24.0.0', false, false, false],
     ['linux', '24.21.0', false, false, false],
+    ['linux', '26.0.0', false, false, true],
+    ['linux', '26.15.0', false, false, true],
+    ['linux', '26.15.1', false, false, false],
+    ['darwin', '26.15.0', false, false, true],
+    ['win32', '26.14.9', false, false, true],
+    ['linux', '26.15.0', true, false, true],
+    ['linux', '26.15.0', false, true, true],
     ['darwin', '22.12.0', false, false, false],
     ['win32', '22.12.0', false, false, false],
     ['linux', '22.12.0', true, false, false],
@@ -61,6 +69,12 @@ describe('Node support', () => {
     }
   });
 
+  it('rejects Node 26.0.0 through 26.15.0 with the CVE message', () => {
+    const message = oldNodeMessage('v26.15.0');
+    expect(message).toBe('xiaok 不能运行在受 CVE-2026-143945 影响的 Node 26.0.0–26.15.0 上，你现在用的是 v26.15.0。请升级到 Node 26.15.1+，或改用 Node 22.22.1+（22.x）/ Node 24.x / Node 25.x 后重新运行。');
+    expect(oldNodeMessage('v26.15.1')).toBe('xiaok 需要 Node 22.22.1+（22.x）或 Node 24+，你现在用的是 v26.15.1。请升级 Node 后重新运行，可用 nvm 或官网安装包升级。');
+  });
+
   it('checks at the start of the chat action before crash context and runChat', () => {
     const source = readFileSync(join(process.cwd(), 'src', 'commands', 'chat.ts'), 'utf8');
     const marker = '.action(async (input: string | undefined, opts: ChatOptions) => {';
@@ -81,7 +95,7 @@ describe('Node support', () => {
   it('keeps package and lockfile engines aligned', () => {
     const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8'));
     const lock = JSON.parse(readFileSync(join(process.cwd(), 'package-lock.json'), 'utf8'));
-    expect(pkg.engines.node).toBe('^22.22.1 || >=24.0.0');
-    expect(lock.packages[''].engines.node).toBe('^22.22.1 || >=24.0.0');
+    expect(pkg.engines.node).toBe('^22.22.1 || >=24.0.0 <26 || >=26.15.1');
+    expect(lock.packages[''].engines.node).toBe('^22.22.1 || >=24.0.0 <26 || >=26.15.1');
   });
 });

@@ -30,7 +30,7 @@ function withReservation(work:(state:{native:any;session:any;db:DatabaseSync;gol
   const sdk=run('xcrun',['--show-sdk-path'],{encoding:'utf8'});expect(sdk.status,sdk.stderr).toBe(0);
   // The test account stays isolated; this override selects compiler headers
   // only, never the Native runtime domain or a production account database.
-  const includes=process.env.XIAOK_NATIVE_TEST_INCLUDE_DIR??join(userInfo().homedir,'Library/Caches/node-gyp/24.16.0/include/node');
+  const includes=process.env.XIAOK_NATIVE_TEST_INCLUDE_DIR??join(userInfo().homedir,'Library/Caches/node-gyp',process.versions.node,'include/node');
   expect(existsSync(join(includes,'node_api.h')),'provide cached Native compiler headers for the isolated test account').toBe(true);
   const addon=join(root,'native.node'),build=run('cc',['-std=c11','-Werror','-Wno-deprecated-declarations','-bundle','-undefined','dynamic_lookup','-isysroot',sdk.stdout.trim(),'-I',includes,'-DNAPI_VERSION=8','-DNR_FIXTURE_BUILD=1','-DNR_FIXTURE_ROOT='+JSON.stringify(realpathSync(domain)),'-DNR_FIXTURE_FACTS_HEADER='+JSON.stringify(header),resolve('../native/root-resource-authority/root_resource_authority.c'),'-lsqlite3','-o',addon],{encoding:'utf8'});expect(build.status,build.stderr).toBe(0);
   native=require(addon);expect(native.buildInfo().nativeQualified).toBe(false);expect(native.buildInfo().buildKind).toBe('fixture');expect(native.buildInfo().compiledFixtureRoot).toBe(realpathSync(domain));session=native.openOriginal();native.installFresh(session);

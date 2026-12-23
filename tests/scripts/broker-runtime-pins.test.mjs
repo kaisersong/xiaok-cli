@@ -33,7 +33,7 @@ test('a package manifest cannot mint an arbitrary executable pin', t => {
 for (const target of ['darwin-arm64','win32-x64']) test(`actual official bytes verify on ${target} without granting Native qualification`,t=>{
   const f=fixture(t,target);const runtime=resolvePackagedBrokerRuntime(f.options);
   assert.equal(runtime.command,f.command);
-  assert.deepEqual(runtime.expected,{node:'24.22.3',sqlite:'3.54.1',executableSha256:f.entry.executableSha256});
+  assert.deepEqual(runtime.expected,{node:'24.24.0',sqlite:'3.54.1',executableSha256:f.entry.executableSha256});
   const health={service:{runtime:{...runtime.expected,execPath:f.command}}};
   assert.equal(brokerRuntimeMatchesHealth(health,runtime),true);
   assert.equal(brokerRuntimeMatchesHealth({service:{runtime:{...health.service.runtime,node:'22.14.0'}}},runtime),false);

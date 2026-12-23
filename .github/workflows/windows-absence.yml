@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '24.24.0'
       - name: Run the Windows absence verification tests
         run: node --test tests/scripts/windows-absence.test.mjs
   native-x64:
@@ -43,7 +43,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '24.24.0'
       - name: Compile with the actual Windows SDK
         # Batch, not PowerShell: the vcvarsall call needs cmd quoting, and building
         # it as a PowerShell string breaks under pwsh 7, whose native argument
@@ -91,7 +91,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '24.24.0'
       - name: Cross-compile for ARM64 with the actual Windows SDK
         # amd64_arm64 targets ARM64 from this x64 runner. Per the design doc this
         # job counts as cross-compilation only: the produced binary is never
@@ -138,7 +138,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '24.24.0'
       - uses: actions/download-artifact@v4
         with:
           pattern: windows-absence-*

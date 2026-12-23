@@ -16,7 +16,7 @@ test('the original Native resource connection installs an immutable floor and ow
  const root=mkdtempSync(join(tmpdir(),'xiaok-native-resource-')),domain=join(root,'domain');mkdirSync(domain);const sessions=[],databases=[];
  t.after(()=>{for(const [owner,value]of sessions)owner.close(value);for(const db of databases)db.close();rmSync(root,{recursive:true,force:true});console.log(JSON.stringify({fixture:'native-resource-floor',childProcessesRemaining:0,notProductionResourceFinish:true}));});
  const sdk=spawnSync('xcrun',['--show-sdk-path'],{encoding:'utf8'});assert.equal(sdk.status,0,sdk.stderr);
- const headers=join(homedir(),'Library/Caches/node-gyp/24.16.0/include/node');
+ const headers=join(homedir(),'Library/Caches/node-gyp',process.versions.node,'include/node');
  const source=join(repo,'native/root-resource-authority/root_resource_authority.c');
  const compile=(output,fixture)=>{const args=['-std=c11','-Werror','-Wno-deprecated-declarations','-bundle','-undefined','dynamic_lookup','-isysroot',sdk.stdout.trim(),'-I',headers,'-DNAPI_VERSION=8',...(fixture?['-DNR_FIXTURE_BUILD=1','-DNR_FIXTURE_ROOT='+JSON.stringify(realpathSync(domain))]:[]),source,'-lsqlite3','-o',output];const built=spawnSync('cc',args,{encoding:'utf8'});assert.equal(built.status,0,built.stderr);};
  const addon=join(root,'resource-fixture.node'),production=join(root,'resource-production.node');compile(addon,true);compile(production,false);

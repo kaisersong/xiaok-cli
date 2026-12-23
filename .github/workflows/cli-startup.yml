@@ -33,10 +33,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2022, node: '24' }
-          - { os: windows-2022, node: '22' }
-          - { os: macos-15, node: '24' }
-          - { os: ubuntu-latest, node: '24' }
+          - { os: windows-2022, node: '24.24.0' }
+          - { os: windows-2022, node: '22.24.0' }
+          - { os: macos-15, node: '24.24.0' }
+          - { os: ubuntu-latest, node: '24.24.0' }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

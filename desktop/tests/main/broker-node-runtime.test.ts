@@ -65,13 +65,13 @@ describe('pinned ordinary broker Node runtime',()=>{
   expect(result.error).toBeUndefined();expect(result.signal).toBeNull();
   expect(result.status,result.stderr).toBe(0);
   // Intentional coupling: a future Node pin must reverify its bundled QoS fix.
-  expect(JSON.parse(result.stdout)).toMatchObject({node:f.manifest.node,undici:'7.30.2',requests:2});
+  expect(JSON.parse(result.stdout)).toMatchObject({node:f.manifest.node,undici:'7.30.4',requests:2});
  });
  for(const platform of ['darwin','win32'] as const)it('uses manifest-verified package executable on '+platform+' and ignores environment executable/Node injection',()=>{
   const f=fixture(platform),runtime=resolvePackagedBrokerRuntime({isPackaged:true,resourcesPath:f.root,platform,arch:platform==='darwin'?'arm64':'x64',env:{XIAOK_NODE_CMD:'/untrusted',NODE_OPTIONS:'--require=/bad',NODE_PATH:'/bad',ELECTRON_RUN_AS_NODE:'1',KEEP:'yes'}})!;
   expect(runtime.command).toBe(realpathSync(f.command));expect(runtime.env.KEEP).toBe('yes');
   for(const key of ['XIAOK_NODE_CMD','NODE_OPTIONS','NODE_PATH','ELECTRON_RUN_AS_NODE'])expect(runtime.env[key]).toBeUndefined();
-  expect(brokerRuntimeMatchesHealth({service:{runtime:{node:'24.22.3',sqlite:'3.54.1',execPath:realpathSync(f.command),executableSha256:f.manifest.executableSha256}}},runtime)).toBe(true);
+  expect(brokerRuntimeMatchesHealth({service:{runtime:{node:'24.24.0',sqlite:'3.54.1',execPath:realpathSync(f.command),executableSha256:f.manifest.executableSha256}}},runtime)).toBe(true);
   expect(brokerRuntimeMatchesHealth({service:{runtime:{node:'22.22.1',sqlite:'3.51.2',execPath:realpathSync(f.command),executableSha256:f.manifest.executableSha256}}},runtime)).toBe(false);
  });
  it('scrubs every Windows case variant and duplicate without changing the caller environment',()=>{
