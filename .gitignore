@@ -119,3 +119,6 @@ native/broker-authority-source/build/
 
 # Verified build-only official SQLite amalgamation.
 /native/sqlite-source/build/
+
+# behavior-baseline P0 eval 运行器默认输出目录（本地报告，不提交）
+/.eval-reports/

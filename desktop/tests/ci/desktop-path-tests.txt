@@ -73,3 +73,6 @@ tests/renderer/scheduled-sidebar-selection.test.tsx
 tests/renderer/chat-approval-scroll.test.tsx
 tests/renderer/channel-mcp-mutation-ui.test.tsx
 tests/renderer/channel-mcp-mutation-ui-followup.test.tsx
+tests/renderer/chat-shell-open-first-paint.test.tsx
+tests/renderer/chatshell-pr283-block-gates.test.tsx
+tests/renderer/project-intervention-actions.test.tsx

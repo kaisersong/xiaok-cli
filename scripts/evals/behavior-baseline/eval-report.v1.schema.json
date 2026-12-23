@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xiaok.local/schemas/eval-report.v1.schema.json",
+  "title": "两仓端到端行为 Eval 统一报告 eval-report.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "repo",
+    "commit",
+    "mode",
+    "platform",
+    "generated_at",
+    "summary",
+    "items"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "eval-report.v1"
+    },
+    "repo": {
+      "type": "string",
+      "enum": [
+        "kaisersong/xiaok-cli",
+        "kaisersong/KTeam"
+      ]
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|unknown)$",
+      "description": "被测提交完整 SHA；无法取得时为 unknown"
+    },
+    "branch": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "dirty": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "工作区是否有未提交改动"
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "pr",
+        "daily",
+        "targeted"
+      ],
+      "description": "pr=普通 PR 的 P0 校验，默认每条 1 次；daily=每日 09:00 东八区全量，连跑条目按定稿次数；targeted=触及对应模块或修 flaky 的 PR，连跑条目按定稿次数"
+    },
+    "platform": {
+      "type": "string",
+      "description": "process.platform-process.arch，例如 linux-x64、darwin-arm64"
+    },
+    "runner": {
+      "type": "string",
+      "enum": [
+        "box",
+        "ci-hosted",
+        "kmm",
+        "cloud-mac",
+        "local"
+      ]
+    },
+    "node": {
+      "type": "string"
+    },
+    "generated_at": {
+      "type": "string",
+      "description": "东八区时间，ISO 8601 带 +08:00"
+    },
+    "max_retries": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total",
+        "pass",
+        "fail",
+        "not_run",
+        "flaky_pass",
+        "p0_total",
+        "p0_pass",
+        "p0_not_pass",
+        "gate_decision"
+      ],
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pass": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fail": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_run": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "flaky_pass": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "p0_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "p0_pass": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "p0_not_pass": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "P0 中 status 不是 pass 的条数（fail、not_run、flaky_pass 都计入）"
+        },
+        "gate_decision": {
+          "type": "string",
+          "enum": [
+            "allow_cto_review",
+            "block"
+          ],
+          "description": "全部所选条目 status=pass 才为 allow_cto_review；flaky_pass 不视为全绿"
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "eval_id",
+          "priority",
+          "status",
+          "attempts",
+          "category",
+          "evidence_paths"
+        ],
+        "properties": {
+          "eval_id": {
+            "type": "string",
+            "pattern": "^E(0[1-9]|1[0-9]|20)$"
+          },
+          "title": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "P0",
+              "P1",
+              "P2"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail",
+              "not_run",
+              "flaky_pass"
+            ],
+            "description": "pass=全部计划运行均通过且无复跑；fail=最终失败；not_run=未运行（平台不适用以外的原因、skipped、cancelled、依赖缺失、前序失败）；flaky_pass=首次失败、复跑后通过，如实保留，不算全绿"
+          },
+          "planned_runs": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "本模式下计划的连续运行次数"
+          },
+          "attempts": {
+            "type": "array",
+            "description": "按时间顺序如实记录每一次运行，包括失败后的复跑，不得删除失败记录",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "attempt",
+                "run_index",
+                "kind",
+                "exit_code",
+                "duration_ms",
+                "outcome",
+                "error_summary"
+              ],
+              "properties": {
+                "attempt": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "全局递增序号"
+                },
+                "run_index": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "第几次计划连续运行"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "initial",
+                    "retry"
+                  ]
+                },
+                "command": {
+                  "type": "string"
+                },
+                "exit_code": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "signal": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "duration_ms": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "outcome": {
+                  "type": "string",
+                  "enum": [
+                    "pass",
+                    "fail",
+                    "not_run"
+                  ]
+                },
+                "error_summary": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "log_path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "code_regression",
+              "env_runner",
+              "flaky",
+              null
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "not_run 或 fail 的原因说明"
+          },
+          "scope_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "本条自动化覆盖范围说明，例如组件级不替代签名包窗口级实测"
+          },
+          "evidence_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}
