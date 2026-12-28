@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SkillExecutionPlan, SkillPlanStep } from '../../src/ai/skills/planner.js';
 import type { SkillInvocationState, SessionSkillExecutionState } from '../../src/ai/skills/execution-state.js';
-import { createStrictSkillAdherenceFlow } from '../../src/commands/chat/skill-adherence-flow.js';
+import { createStrictSkillAdherenceFlow, settleSingleShotSkills } from '../../src/commands/chat/skill-adherence-flow.js';
 
 function createPlan(overrides: Partial<SkillExecutionPlan> = {}): SkillExecutionPlan {
   const step: SkillPlanStep = {
@@ -156,5 +156,35 @@ describe('strict skill adherence flow', () => {
     expect(note).toContain('script:npm test');
     expect(note).toContain('step:custom_step');
     expect(note).toContain('check:must_mention_all');
+  });
+});
+
+describe('single-shot skill records', () => {
+  it('settles only new main inline work on a real answer and leaves the input intact', () => {
+    const fresh = createInvocation({plan: createPlan({strict: false})});
+    const state: SessionSkillExecutionState = { updatedAt: 1, invocations: [
+      createInvocation({invocationId: 'older'}),
+      fresh,
+      createInvocation({invocationId: 'other',agentId: 'child'}),
+      createInvocation({invocationId: 'fork',strategy: 'fork'}),
+      createInvocation({invocationId: 'done',status: 'failed'}),
+    ] };
+    const result = settleSingleShotSkills(state, 1, 'Review completed');
+    expect(result.invocations.map(entry => entry.status)).toEqual(['running', 'completed', 'running', 'running', 'failed']);
+    expect(result.invocations[1]!.compliance?.passed).toBe(true);
+    expect(fresh.status).toBe('running');
+    expect(settleSingleShotSkills(result, 1, 'other text')).toBe(result);
+  });
+
+  it('never counts a missing answer or unmet script requirement as completed', () => {
+    const required = createInvocation({ invocationId: 'required' });
+    required.plan.resolved[0]!.requiredScripts.push('verify report');
+    const state = {updatedAt: 1, invocations: [createInvocation(),required]};
+    const result = settleSingleShotSkills(state, 0, 'Report');
+    expect(result.invocations.map(x => x.status)).toEqual(['completed', 'incomplete']);
+    expect(result.invocations[1]!.compliance?.missingScripts).toEqual(['verify report']);
+    const empty = settleSingleShotSkills(state, 0, '   ');
+    expect(empty.invocations.map(x => x.status)).toEqual(['incomplete','incomplete']);
+    expect(empty.invocations[0]!.compliance?.missingSteps).toContain('summarize_findings');
   });
 });

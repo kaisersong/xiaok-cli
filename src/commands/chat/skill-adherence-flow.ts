@@ -18,6 +18,30 @@ export interface StrictSkillAdherenceFlow {
   maybeRunStrictCompletionLoop(assistantText: string): Promise<string>;
 }
 
+// One-shot commands have no continuation loop. Close the records for this
+// answer only, without running tools or making claims about external results.
+export function settleSingleShotSkills(
+  state: SessionSkillExecutionState,
+  firstNewIndex: number,
+  finalAnswer: string,
+): SessionSkillExecutionState {
+  let next = state;
+  for (const invocation of state.invocations.slice(firstNewIndex)) {
+    if (invocation.agentId !== 'main' || invocation.strategy !== 'inline' || invocation.status !== 'running') continue;
+    const compliance = evaluateSkillCompliance({
+      plan: invocation.plan,
+      evidence: buildComplianceEvidenceView(invocation),
+      finalAnswer,
+    });
+    if (!finalAnswer.trim() && !compliance.missingSteps.includes('summarize_findings')) {
+      compliance.missingSteps.push('summarize_findings');
+      compliance.passed = false;
+    }
+    next = updateSkillCompliance(next, invocation.invocationId, compliance);
+  }
+  return next;
+}
+
 export interface StrictSkillAdherenceRecorder {
   record(skillName: string, compliance: SkillComplianceResult): void;
 }

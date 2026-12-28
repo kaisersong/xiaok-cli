@@ -111,7 +111,7 @@ import {
   type InteractiveTurnChunkHandlers,
 } from './chat/runtime-turn-runner.js';
 import { createChatIntentTurnState } from './chat/intent-turn-state.js';
-import { createStrictSkillAdherenceFlow } from './chat/skill-adherence-flow.js';
+import { createStrictSkillAdherenceFlow, settleSingleShotSkills } from './chat/skill-adherence-flow.js';
 import {
   endStreamingPhaseForInterruptInOrder,
   ensureStreamingPhaseInOrder,
@@ -3346,6 +3346,7 @@ async function runChat(initialInput: string | undefined, opts: ChatOptions): Pro
       }
       await maybePrepareFreshContextHandoff();
       const turnTimeoutMs = resolveTurnTimeoutMs();
+      const firstTurnSkill = currentSkillExecutionState.invocations.length;
       const turnWatchdog = createTurnActivityWatchdog(turnTimeoutMs);
       try {
         await runNormalInputRuntimeTurn({
@@ -3398,6 +3399,7 @@ async function runChat(initialInput: string | undefined, opts: ChatOptions): Pro
         turnWatchdog.dispose();
       }
       await finalizeCurrentTurnIntentIfNeeded();
+      currentSkillExecutionState = settleSingleShotSkills(currentSkillExecutionState, firstTurnSkill, printChunks.join(''));
       await persistSession();
       if (opts.print || opts.json) {
         process.stdout.write(formatPrintOutput({
