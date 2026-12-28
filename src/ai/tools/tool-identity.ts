@@ -62,6 +62,18 @@ export function selectToolEntries(entries: ToolSearchEntry[], names: string[]): 
 export function dedupeToolSearchCandidates<T extends ToolSearchEntry>(entries:T[]):T[]{
  const merged=new Map<string,T>();for(const entry of entries)if(!merged.has(entry.canonicalId))merged.set(entry.canonicalId,entry);return [...merged.values()];
 }
-export function selectToolSearchCandidates<T extends ToolSearchEntry>(entries:T[],names:string[]):T[]{
- const lookup=new Map(entries.map(entry=>[entry.canonicalId,entry] as const));const result:T[]=[];for(const name of names){const entry=lookup.get(getCanonicalToolId(name));if(entry)result.push(entry);}return result;
+export function selectToolSearchCandidates<T extends ToolSearchEntry>(entries: T[], names: string[]): T[] {
+  const lookup = new Map(entries.map(entry => [entry.canonicalId, entry] as const));
+  // Discovery only. Retain the fully qualified tool identity, schema and sidecars.
+  // Never guess a server or register a short spelling as an executable alias.
+  const unique = new Map<string, T | null>();
+  for (const [id, entry] of lookup) {
+    const suffix = /^mcp__([a-z0-9_.-]+?)__([a-z0-9_.-]+)$/.exec(id)?.[2];
+    if (suffix && !suffix.includes('__')) unique.set(suffix, unique.has(suffix) ? null : entry);
+  }
+  return names.flatMap(name => {
+    const id = getCanonicalToolId(name);
+    const match = lookup.get(id) ?? (id === name.trim().toLowerCase() ? unique.get(id) : undefined);
+    return match ? [match] : [];
+  });
 }

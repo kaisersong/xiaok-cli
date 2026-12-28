@@ -1,5 +1,5 @@
 import type { Message, ToolDefinition } from '../../types.js';
-import { getCanonicalToolId } from './tool-identity.js';
+import { buildToolSearchEntry, getCanonicalToolId, selectToolSearchCandidates } from './tool-identity.js';
 
 export const TOOL_DISCLOSURE_BYTES = 64 * 1024;
 export const TOOL_SEARCH_RESULT_BYTES = 16 * 1024;
@@ -12,6 +12,7 @@ export function projectToolDisclosure(messages: Message[], tools: ToolDefinition
   if (!tools.some(isMcp) || !tools.some(tool => tool.name === 'tool_search')
     || tools.reduce((size, tool) => size + bytes(tool), 0) <= TOOL_DISCLOSURE_BYTES) return tools;
 
+  const entries = tools.map(buildToolSearchEntry);
   const searches = new Map<string, string[]>();
   let selected: string[] = [];
   for (const message of messages) {
@@ -24,7 +25,8 @@ export function projectToolDisclosure(messages: Message[], tools: ToolDefinition
       if (block.type === 'tool_use' && getCanonicalToolId(block.name) === 'tool_search') {
         const query = block.input.query;
         if (typeof query === 'string' && query.startsWith('select:')) {
-          searches.set(block.id, query.slice(7).split(',').slice(0, TOOL_SEARCH_SELECTION_LIMIT).map(getCanonicalToolId));
+          const names = query.slice(7).split(',').slice(0, TOOL_SEARCH_SELECTION_LIMIT);
+          searches.set(block.id, selectToolSearchCandidates(entries, names).map(entry => entry.canonicalId));
         }
       }
       if (block.type === 'tool_result' && !block.is_error) {
