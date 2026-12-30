@@ -2,7 +2,6 @@ import { isModelTextRepetitionError } from '../../ai/runtime/model-text-repetiti
 import { formatTaskToolResultResponse } from './tool-result-response.js';
 import type { RuntimeEvent } from '../events.js';
 import type { ArtifactKind, DesktopTaskEvent, PlanStep, TaskUnderstanding } from './types.js';
-import { A2UI_MIME_TYPE, isA2UIMimeType, summarizeRenderUiInput } from '../../a2ui/index.js';
 import {parseNativeApprovalOwner} from './native-approval-owner.js';
 
 interface ProjectRuntimeEventInput {
@@ -227,17 +226,13 @@ function projectRuntimeEventToInternalEvents(event: RuntimeEvent): DesktopTaskEv
  */
 function projectRuntimeEventToCanvasEvents(event: RuntimeEvent): DesktopTaskEvent[] {
   if (event.type === 'pre_tool_use') {
-    const display = event.toolName === 'render_ui' ? summarizeRenderUiInput(event.toolInput) : null;
     return [{
       type: 'canvas_tool_call',
       toolName: event.toolName,
-      input: display
-        ? { title: display.title, sectionCount: display.sectionCount, payloadBytes: display.payloadBytes, redacted: true }
-        : event.toolInput,
+      input: event.toolInput,
       toolUseId: event.toolUseId,
       eventId: `${event.turnId}:canvas:${event.toolUseId}:call`,
       ts: Date.now(),
-      ...(display ? { displayInputSummary: display.summary } : {}),
     }];
   }
   if (event.type === 'post_tool_use') {
@@ -298,9 +293,7 @@ function artifactFromToolResponse(toolUseId: string, turnId: string, response: u
     : typeof record.output_path === 'string' ? record.output_path.trim() : '';
   if (!filePath) return null;
   const declaredKind = typeof record.kind === 'string' ? record.kind : '';
-  const kind = isA2UIMimeType(mimeType)
-    ? 'a2ui'
-    : mimeType === 'text/markdown'
+  const kind = mimeType === 'text/markdown'
       ? 'text'
       : mimeType === 'text/html'
         ? 'html'
@@ -325,7 +318,7 @@ function artifactFromToolResponse(toolUseId: string, turnId: string, response: u
     creator: typeof record.creator === 'string' && record.creator.trim()
       ? record.creator.trim()
       : 'agent',
-    mimeType: mimeType || (kind === 'a2ui' ? A2UI_MIME_TYPE : undefined),
+    mimeType: mimeType || undefined,
   };
 }
 

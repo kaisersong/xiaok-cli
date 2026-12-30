@@ -8,7 +8,6 @@
 const copyPackagedDependencies = require('./copy-packaged-dependencies.cjs');
 const verifyPackagedMainFreshness = require('./verify-packaged-main-freshness.cjs');
 const verifyPackagedRuntimeDependencies = require('./verify-packaged-runtime-dependencies.cjs');
-const verifyPackagedContinuitySource = require('./verify-packaged-continuity-source.cjs');
 const verifyPackagedYzjCli = require('./verify-packaged-yzj-cli.cjs');
 const packNodeChild=require('./pack-node-child.cjs');
 const pruneNodeChild=require('./prune-node-child.cjs');
@@ -26,7 +25,6 @@ module.exports = async function afterPack(context) {
   await packNodeChild(context);
   await verifyPackagedRuntimeDependencies(context);
   await pruneNodeChild(context);
-  await verifyPackagedContinuitySource(context);
   await verifyPackagedYzjCli(context);
   await verifyPackagedNodeChildren(context);
   await packBundledRuntimes(context);

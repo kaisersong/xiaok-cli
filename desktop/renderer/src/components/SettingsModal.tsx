@@ -9,7 +9,6 @@ import {
   Puzzle,
   Cpu,
   Bot,
-  Radio,
   Wifi,
   Wrench,
   Plug,
@@ -22,7 +21,6 @@ import { useTheme } from '../contexts/ThemeContext'
 import { SkillsSettingsContent } from './SkillsSettingsContent'
 import { ModelConfigContent } from './ModelConfigContent'
 import { AgentSettingsContent } from './AgentSettingsContent'
-import { ChannelsSettingsContent } from './ChannelsSettingsContent'
 import { ConnectionSettingsContent } from './ConnectionSettingsContent'
 import { AccountContent, ProfileContent } from './settings/AccountSettings'
 import { AppearanceContent, LanguageContent, ThemeContent } from './settings/AppearanceSettings'
@@ -35,7 +33,7 @@ import { ToolsSettings } from './settings/ToolsSettings'
 import { TimeZoneSettings } from './settings/TimeZoneSettings'
 import { isDesktop, isLocalMode } from '../shared/desktop'
 
-export type SettingsTab = 'account' | 'appearance' | 'settings' | 'tools' | 'connectors' | 'skills' | 'credits' | 'models' | 'agents' | 'channels' | 'connection' | 'updates'
+export type SettingsTab = 'account' | 'appearance' | 'settings' | 'tools' | 'connectors' | 'skills' | 'credits' | 'models' | 'agents' | 'connection' | 'updates'
 
 type NavItem = { key: SettingsTab; icon: LucideIcon }
 
@@ -47,7 +45,6 @@ const BASE_NAV_ITEMS: NavItem[] = [
   { key: 'skills',     icon: Puzzle },
   { key: 'models',     icon: Cpu },
   { key: 'agents',     icon: Bot },
-  { key: 'channels',   icon: Radio },
   { key: 'credits',    icon: Coins },
 ]
 
@@ -202,9 +199,6 @@ export function SettingsModal({ me, accessToken, initialTab = 'account', onClose
             )}
             {activeKey === 'agents' && (
               <AgentSettingsContent accessToken={accessToken} />
-            )}
-            {activeKey === 'channels' && (
-              <ChannelsSettingsContent accessToken={accessToken} />
             )}
             {activeKey === 'connection' && (
               <ConnectionSettingsContent />

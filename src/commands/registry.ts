@@ -109,14 +109,6 @@ const BASE_CHAT_COMMANDS: ChatCommandMetadata[] = [
     showInHelp: true,
   },
   {
-    id: 'yzjchannel',
-    cmd: '/yzjchannel',
-    slashDesc: '连接嵌入式云之家 channel',
-    helpLine: '  /yzjchannel - 连接云之家 channel（嵌入式，关闭 chat 即断开）',
-    showInSlash: true,
-    showInHelp: true,
-  },
-  {
     id: 'help',
     cmd: '/help',
     slashDesc: '查看可用命令和 skills',

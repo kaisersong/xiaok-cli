@@ -25,14 +25,8 @@ const REQUIRED_FILES = [
   {file:'runtime/native/win32-x64/windows_owner_security.node',why:'Windows活动存储ACL和进程身份原生模块'},
   {file:'runtime/native/win32-x64/windows_owner_security.json',why:'Windows原生模块来源与产物哈希'},
   { file: 'commands/project-rule-adoption.js', why: '项目放行规则需本机采纳（P0-3）' },
-  { file: 'channels/turn-origin.js', why: '确认归属：回合来源（P0-1b）' },
-  { file: 'channels/sender-allowlist.js', why: '云之家发送人白名单（P0-5）' },
 ];
 const REQUIRED_STRINGS = [
-  { file: 'channels/embedded-yzj.js', text: 'getTurnOrigin', why: '确认按回合来源路由，不再按活动回合数推断（P0-1b）' },
-  { file: 'channels/embedded-yzj.js', text: 'SenderAllowlistGuard', why: '/yzjchannel 入口发送人检查（P0-5）' },
-  { file: 'ai/runtime/runtime-facade.js', text: 'runWithTurnOrigin', why: '回合内携带发起人（P0-1b）' },
-  { file: 'commands/yzj.js', text: 'allowedSenders', why: 'yzj serve 入口发送人检查（P0-5）' },
   { file: 'ai/permissions/workspace.js', text: 'realpathSync', why: '路径检查解析真实路径（P0-4）' },
 ];
 

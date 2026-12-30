@@ -1,6 +1,5 @@
 import {ContinuityInputSource,type PendingTaskInputIdentity} from './continuity-input-source.js';
 export type {PendingTaskInputIdentity} from './continuity-input-source.js';
-import { parseUiJson, validateA2uiMessages } from '../../a2ui/index.js';
 import {createRoomTurnCustody,assertRoomTurnCustody,type RoomTurnCustody} from '../verification/original-sdk-custody.js';
 import {readCurrentOriginalRootExecutionContext} from '../verification/original-root-execution-context.js';
 import {createIntrinsicSet,appendIntrinsic,aggregateIntrinsicErrors,settleIntrinsicOperations} from '../verification/intrinsic-async-collection.js';
@@ -2351,16 +2350,7 @@ export class InProcessTaskRuntimeHost implements TaskRuntimeHost {
   private async appendRuntimeEvent(taskId: string, event: RuntimeEvent): Promise<void> {
     this.throwRuntimeEventError(taskId);
     if (event.type === 'ui_preview') {
-      let preview = event.preview;
-      try {
-        if (typeof event.toolUseId !== 'string' || event.toolUseId.length > 256) return;
-        if (preview && (typeof preview.title !== 'string' || preview.title.length > 10000 || !validateA2uiMessages(parseUiJson(preview.content)).ok)) preview=null;
-      } catch { preview=null; }
-      await this.enqueueMutation(taskId, async () => {
-        const snapshot = await this.requireSnapshot(taskId);
-        if (TERMINAL_STATUSES.has(snapshot.status) || !this.activeExecutions.has(taskId)) return;
-        this.pushLiveEvent(taskId,{type:'ui_preview',turnId:event.turnId,toolUseId:event.toolUseId,preview},snapshot.events.length,snapshot.sessionId);
-      });
+      // render_ui / a2ui removed in simplification Phase 1: transient UI previews are dropped.
       return;
     }
     const health = this.activeExecutions.get(taskId)?.health;

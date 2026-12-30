@@ -9,7 +9,6 @@ import {
   SlidersHorizontal,
   Plug,
   Puzzle,
-  Globe,
   Info,
   HardDrive,
   Zap,
@@ -25,7 +24,6 @@ import type { ModelSettingsTab } from './settings/ModelSettingsPane';
 import { VoicePane } from './settings/VoicePane';
 import { MobilePane } from './settings/MobilePane';
 import { SkillsPane } from './settings/SkillsPane';
-import { ChannelsPane } from './settings/ChannelsPane';
 import { McpPane } from './settings/McpPane';
 import { GeneralPane } from './settings/GeneralPane';
 import { MemoryPane } from './settings/MemoryPane';
@@ -35,7 +33,7 @@ import { ToolsPane } from './settings/ToolsPane';
 
 export { LoopsPane } from './settings/LoopsPane';
 
-type SettingsTab = 'model' | 'skills' | 'channels' | 'connectors' | 'mcp' | 'tools' | 'general' | 'dsh' | 'mobile' | 'voice' | 'appearance' | 'data' | 'memory' | 'about';
+type SettingsTab = 'model' | 'skills' | 'connectors' | 'mcp' | 'tools' | 'general' | 'dsh' | 'mobile' | 'voice' | 'appearance' | 'data' | 'memory' | 'about';
 
 interface NavItem {
   key: SettingsTab;
@@ -52,7 +50,6 @@ function getNavItems(t: ReturnType<typeof useLocale>['t']): NavItem[] {
     { key: 'model', icon: Cpu, label: t.desktopSettings.navModel },
     { key: 'skills', icon: Puzzle, label: t.desktopSettings.navSkills },
     { key: 'connectors', icon: Plug, label: t.nav.connectors },
-    { key: 'channels', icon: Globe, label: t.desktopSettings.navChannels },
     { key: 'mcp', icon: Plug, label: t.desktopSettings.navMcp },
     { key: 'tools', icon: Wrench, label: t.desktopSettings.navTools },
     { key: 'appearance', icon: Palette, label: t.desktopSettings.navAppearance },
@@ -117,7 +114,6 @@ export function DesktopSettings({ onClose }: Props) {
         <div className={`px-8 py-6 ${activeTab === 'connectors' ? 'w-full max-w-[1100px]' : 'max-w-[700px]'}`}>
           {activeTab === 'model' && <ModelSettingsPane activeTab={modelTab} onSelect={setModelTab} />}
           {activeTab === 'skills' && <SkillsPane />}
-          {activeTab === 'channels' && <ChannelsPane />}
           {activeTab === 'mcp' && <McpPane />}
           {activeTab === 'connectors' && <AppConnectorsSettings />}
           {activeTab === 'tools' && <ToolsPane />}

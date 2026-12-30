@@ -322,7 +322,7 @@ export function AppUIProvider({ children }: { children: ReactNode }) {
         skills: 'skills',
         models: 'providers',
         agents: 'personas',
-        channels: 'channels',
+        channels: 'general',
         connection: 'advanced',
         voice: 'advanced',
         updates: 'about',

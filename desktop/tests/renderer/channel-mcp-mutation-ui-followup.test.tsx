@@ -8,7 +8,8 @@ import { DesktopSettings } from '../../renderer/src/components/DesktopSettings';
 import { LocaleProvider, useLocale } from '../../renderer/src/contexts/LocaleContext';
 type Kind='channels'|'mcp';
 type Action='create'|'delete'|'toggle';
-const cases=[['channels','create'],['channels','delete'],['channels','toggle'],['mcp','create'],['mcp','delete']]as const;
+// 简化 Phase 1：消息通道设置页（ChannelsPane）已裁撤，仅保留 MCP 用例。
+const cases=[['mcp','create'],['mcp','delete']]as const;
 const channel={id:'owned',type:'telegram',name:'Owned channel',enabled:true,createdAt:0,updatedAt:0};
 const install={id:'owned',name:'Owned MCP',source:'local',command:'owned-command',args:['--owned'],enabled:true,createdAt:0};
 const endpoint={listChannels:vi.fn(),listMCPInstalls:vi.fn(),createChannel:vi.fn(),deleteChannel:vi.fn(),updateChannel:vi.fn(),testChannel:vi.fn(),createMCPInstall:vi.fn(),deleteMCPInstall:vi.fn()};
@@ -94,27 +95,6 @@ it.each(cases)('%s/%s rejected action keeps last-good, does not refresh, and man
  const failure=Error('OWNED_ACTION_FAILURE');action(kind,name).mockRejectedValue(failure);await mount(kind);const reads=read(kind).mock.calls.length;start(kind,name);
  await waitFor(()=>expect(window.alert).toHaveBeenCalledTimes(1));factsVisible(kind);expect(read(kind)).toHaveBeenCalledTimes(reads);assertOriginalArgs(kind,name);
  read(kind).mockRejectedValue(Error('OWNED_READ_FAILURE'));fireEvent.click(screen.getByRole('button',{name:/刷新状态|重试/}));expect(await screen.findByText(kind==='channels'?'无法读取消息通道':'无法读取 MCP 安装列表')).toBeInTheDocument();factsVisible(kind);assertOriginalArgs(kind,name);expect(window.alert).toHaveBeenCalledTimes(1);
-});
-it('Channel toggle has a held per-row action owner and repeated clicks cannot duplicate edits',async()=>{
- const held=deferred<unknown>();endpoint.updateChannel.mockReturnValue(held.promise);await mount('channels');
- try{const button=row(channel.name).getByRole('button',{name:'启用中'});fireEvent.click(button);fireEvent.click(button);expect(endpoint.updateChannel).toHaveBeenCalledExactlyOnceWith('owned',{enabled:false});factsVisible('channels');expect(endpoint.listChannels).toHaveBeenCalledTimes(1);}finally{await finish(held,{...channel,enabled:false});}
-});
-it('Channel tests on different rows retain independent busy states when the first one settles',async()=>{
- const other={...channel,id:'second',name:'Owned second channel'};endpoint.listChannels.mockResolvedValue([channel,other]);const first=deferred<unknown>(),second=deferred<unknown>();
- endpoint.testChannel.mockImplementation((id:string)=>id==='owned'?first.promise:second.promise);await mount('channels');
- try{fireEvent.click(row(channel.name).getByRole('button',{name:'测试'}));fireEvent.click(row(other.name).getByRole('button',{name:'测试'}));await finish(first,{success:true,latencyMs:1});
-  const remaining=row(other.name).getByRole('button',{name:'测试'});expect(remaining).toBeDisabled();fireEvent.click(remaining);expect(endpoint.testChannel).toHaveBeenCalledTimes(2);
- }finally{if(!first.settled)await finish(first,{success:true,latencyMs:1});await finish(second,{success:true,latencyMs:2});}
-});
-it.each(['resolve','reject']as const)('held Channel test %s after locale change cannot publish an obsolete action fact',async mode=>{
- const held=deferred<unknown>();endpoint.testChannel.mockReturnValue(held.promise);await mount('channels');fireEvent.click(row(channel.name).getByRole('button',{name:'测试'}));fireEvent.click(screen.getByRole('button',{name:'followup-locale'}));await waitFor(()=>expect(endpoint.listChannels).toHaveBeenCalledTimes(2));
- await act(async()=>{if(mode==='resolve')held.resolve({success:false,error:'OWNED_EXPIRED_TEST'});else held.reject(Error('OWNED_EXPIRED_TEST'));await held.promise.catch(()=>{});});
- expect(screen.queryByText('OWNED_EXPIRED_TEST')).toBeNull();expect(screen.queryByText('Connection failed')).toBeNull();factsVisible('channels');expect(endpoint.testChannel).toHaveBeenCalledExactlyOnceWith('owned');
-});
-it('Channel action error and readonly last-good stay independent; a newer successful action clears only the old action error',async()=>{
- endpoint.testChannel.mockResolvedValueOnce({success:false,error:'OWNED_CURRENT_TEST_FAILURE'}).mockResolvedValueOnce({success:true,latencyMs:7});await mount('channels');fireEvent.click(row(channel.name).getByRole('button',{name:'测试'}));await screen.findByText('OWNED_CURRENT_TEST_FAILURE');
- endpoint.listChannels.mockRejectedValue(Error('OWNED_READ_FAILURE'));fireEvent.click(screen.getByRole('button',{name:/刷新状态|重试/}));await screen.findByText('无法读取消息通道');expect(screen.getByText('OWNED_CURRENT_TEST_FAILURE')).toBeInTheDocument();factsVisible('channels');expect(endpoint.testChannel).toHaveBeenCalledTimes(1);
- fireEvent.click(row(channel.name).getByRole('button',{name:'测试'}));await screen.findByText('连接成功，延迟 7ms');expect(screen.queryByText('OWNED_CURRENT_TEST_FAILURE')).toBeNull();expect(screen.getByText('无法读取消息通道')).toBeInTheDocument();factsVisible('channels');expect(endpoint.testChannel).toHaveBeenCalledTimes(2);
 });
 it('held MCP mutation does not acquire or duplicate the two-second readonly poll owner',async()=>{
  const held=deferred<unknown>();endpoint.deleteMCPInstall.mockReturnValue(held.promise);vi.useFakeTimers();

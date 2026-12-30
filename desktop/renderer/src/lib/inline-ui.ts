@@ -1,10 +1,9 @@
 import type { ArtifactSummary, TaskResult } from '../../../shared/task-types';
-import { isA2UIMimeType } from '../../../../src/a2ui/index';
 import { filePathIdentity, normalizeClipboardFilePath } from './file-path';
 
-export function isInlineUiArtifact(artifact: ArtifactSummary): boolean {
-  return artifact.kind === 'a2ui' || isA2UIMimeType(artifact.mimeType)
-    || artifact.title.endsWith('.a2ui.json') || Boolean(artifact.filePath?.endsWith('.a2ui.json'));
+// render_ui / a2ui removed in simplification Phase 1: legacy a2ui artifacts are shown as ordinary artifacts.
+export function isInlineUiArtifact(_artifact: ArtifactSummary): boolean {
+  return false;
 }
 
 export function inlineUiKey(artifact: ArtifactSummary): string {
