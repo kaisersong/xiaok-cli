@@ -1,32 +1,9 @@
+import { associateModelFailure, formatModelFailure, formatModelRecoveryExhaustion, markModelReadFailure } from './model-failure.js';
 import { ModelTextRepetitionGuard } from './model-text-repetition.js';
 export function resolveModelRecoveryPolicy(env = process.env) {
     const number = (raw, fallback) => raw?.trim() && Number.isFinite(Number(raw)) && Number(raw) >= 0 ? Number(raw) : fallback;
     return { windowMs: number(env.XIAOK_MODEL_RECOVERY_WINDOW_MS, 30 * 60_000),
         idleMs: number(env.XIAOK_TURN_TIMEOUT_MS, 4 * 60_000), initialDelayMs: 2000, maxDelayMs: 30_000 };
-}
-function recoverable(error) {
-    if (!error || typeof error !== 'object')
-        return false;
-    const seen = new Set();
-    let current = error;
-    let transient = false;
-    while (current && typeof current === 'object' && !seen.has(current)) {
-        seen.add(current);
-        const e = current;
-        // A permanent cause always wins over a wrapper's generic network wording.
-        if (e.status && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429)
-            return false;
-        if (e.name === 'AbortError')
-            return false;
-        if (e.retryable === false)
-            return false;
-        transient ||= e.retryable === true || e.status === 408 || e.status === 429 || (e.status !== undefined && e.status >= 500)
-            || e.name === 'TimeoutError'
-            || /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|ERR_STREAM_PREMATURE_CLOSE|UND_ERR/i.test(e.code ?? '')
-            || /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|terminated|socket hang up|fetch failed|network|premature close|connection reset|timed?\s*out/i.test(e.message ?? '');
-        current = e.cause;
-    }
-    return transient;
 }
 function wait(promise, signal, timeoutMs, onTimeout) {
     return new Promise((resolve, reject) => {
@@ -51,9 +28,17 @@ function wait(promise, signal, timeoutMs, onTimeout) {
 export async function* recoverModelStream(input) {
     const policy = input.policy ?? resolveModelRecoveryPolicy();
     let recoveryStarted, attempt = 0;
-    const exhausted = () => Object.assign(new Error('模型连接持续不可用，自动恢复窗口已耗尽；已完成的工作保留，可稍后继续。'), {
-        code: 'MODEL_RECOVERY_EXHAUSTED', retryable: false,
-    });
+    let compactContext = input.compactContext;
+    let lastFailure;
+    const exhausted = () => {
+        const error = Object.assign(new Error(formatModelRecoveryExhaustion(lastFailure)), {
+            code: 'MODEL_RECOVERY_EXHAUSTED', retryable: false,
+        });
+        // Safe DTO only. Never attach the provider Error or raw cause.
+        if (lastFailure)
+            associateModelFailure(error, { ...lastFailure, retryable: false });
+        return error;
+    };
     while (true) {
         input.signal.throwIfAborted();
         const remaining = recoveryStarted === undefined ? Infinity : policy.windowMs - (Date.now() - recoveryStarted);
@@ -95,15 +80,27 @@ export async function* recoverModelStream(input) {
         catch (error) {
             if (input.signal.aborted)
                 throw error;
-            if (!recoverable(error) || policy.windowMs === 0 || input.shouldRetry?.(error) === false)
-                throw error;
+            lastFailure = markModelReadFailure(error);
+            const failureError = error instanceof Error ? error : new Error(formatModelFailure(lastFailure));
+            associateModelFailure(failureError, lastFailure);
+            if (lastFailure.category === 'context_length' && compactContext) {
+                const compact = compactContext;
+                compactContext = undefined;
+                if (compact())
+                    continue;
+            }
+            if (!lastFailure.retryable || policy.windowMs === 0 || input.shouldRetry?.(failureError) === false)
+                throw failureError;
             recoveryStarted ??= Date.now();
             const remainingMs = policy.windowMs - (Date.now() - recoveryStarted);
             if (remainingMs <= 0)
                 throw exhausted();
-            const delayMs = Math.min(policy.initialDelayMs * 2 ** Math.min(attempt++, 10), policy.maxDelayMs, remainingMs);
+            const providerDelay = lastFailure.retryAfterMs ?? 0;
+            if (lastFailure.retryAfterTooLong || providerDelay >= remainingMs)
+                throw exhausted();
+            const delayMs = Math.min(Math.max(providerDelay, Math.min(policy.initialDelayMs * 2 ** Math.min(attempt++, 10), policy.maxDelayMs)), remainingMs);
             owned.abort();
-            await input.onRetry?.({ attempt, delayMs, remainingMs });
+            await input.onRetry?.({ attempt, delayMs, remainingMs, failure: lastFailure });
             let timer;
             try {
                 await wait(new Promise(resolve => { timer = setTimeout(resolve, delayMs); }), input.signal, Infinity, () => { });

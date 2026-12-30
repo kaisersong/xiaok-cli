@@ -1,4 +1,4 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import type { PublicProfileIndex } from './profile-owner-registry.js';
 export declare function parsePublicProfileIndex(raw: unknown): Readonly<PublicProfileIndex>;
 /** Private durable filesystem port. Its installed wrapper must supply the fixed

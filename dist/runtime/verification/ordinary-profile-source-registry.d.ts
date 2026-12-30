@@ -1,4 +1,7 @@
+import type { WindowsAbsenceJobScope } from './windows-installation-absence.js';
 import type { ProfileSourceDirectory } from './profile-source-descriptor.js';
+declare const ordinarySqliteFormats: readonly ["session-sqlite-v1", "loop-sqlite-v1", "goal-sqlite-v1", "codex-native-sqlite-v1", "codex-routes-sqlite-v1", "artifact-workspace-sqlite-v1", "kswarm-state-sqlite-v1", "multi-agent-groups-sqlite-v1", "timed-actions-sqlite-v1", "harness-budget-sqlite-v1", "broker-room-sqlite-v1"];
+type OrdinarySQLiteFormat = typeof ordinarySqliteFormats[number];
 /** Ordinary host discovery only. No snapshot hash, completeness, quota grant,
  * custody or activation capability can be obtained from this registry. */
 export type OrdinaryProfileSourceInput = {
@@ -8,7 +11,7 @@ export type OrdinaryProfileSourceInput = {
     kind: 'sqlite-db';
     directory: string;
     databaseBasename: string;
-    snapshotFormat: 'session-sqlite-v1' | 'loop-sqlite-v1' | 'goal-sqlite-v1' | 'codex-native-sqlite-v1' | 'codex-routes-sqlite-v1' | 'artifact-workspace-sqlite-v1' | 'kswarm-state-sqlite-v1' | 'multi-agent-groups-sqlite-v1';
+    snapshotFormat: OrdinarySQLiteFormat;
 };
 export type OrdinarySQLiteComponent = 'loop' | 'completion' | 'artifactScanner' | 'healthScanner';
 export interface OrdinarySQLiteLayout {
@@ -42,10 +45,18 @@ export interface OrdinaryProfileSources {
     readonly legacyInventoryRequired: true;
     readonly sources: readonly Readonly<OrdinaryProfileSource>[];
 }
+type SourceStat = (path: string) => {
+    dev: bigint;
+    ino: bigint;
+} | undefined;
+/** Missing paths and changed physical identities are stale; IO failures are not.
+ * Sweep preserves device-only renumbering; registration keeps its stricter identity checks. */
+export declare function isStaleOrdinaryProfileSource(row: Readonly<OrdinaryProfileSource>, statFn?: SourceStat, preserveDeviceRenumbering?: boolean): boolean;
 export declare function parseOrdinaryProfileSources(raw: unknown, uid: number): Readonly<OrdinaryProfileSources>;
 export declare function readOrdinaryProfileSources(): Readonly<OrdinaryProfileSources> | undefined;
-export declare function registerOrdinaryProfileSource(input: OrdinaryProfileSourceInput): void;
+export declare function registerOrdinaryProfileSource(input: OrdinaryProfileSourceInput, jobScope?: WindowsAbsenceJobScope): void;
 /** Discovery observations only: these never clear legacy/unknown history or grant custody. */
 export declare function registerOrdinarySQLiteLayout(input: Extract<OrdinaryProfileSourceInput, {
     kind: 'sqlite-db';
 }>, layout: OrdinarySQLiteLayout, expectedPhysicalIdentity?: string): void;
+export {};

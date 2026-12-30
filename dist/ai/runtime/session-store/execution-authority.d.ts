@@ -41,4 +41,4 @@ export declare function createSessionExecutionAuthority(options: {
 /** Store writer guard. Synchronous and non-waiting: never waits for an execution
  * lock while holding a store transaction. Ordinary sessions without a registered
  * execution lock retain the optional-native startup behavior. */
-export declare function acquireSessionStoreExecutionGuard(rootDirectory: string, sessionIdentity: string, lease?: SessionExecutionLease, rootLockHeld?: boolean): () => void;
+export declare function acquireSessionStoreExecutionGuard(rootDirectory: string, sessionIdentity: string, lease?: SessionExecutionLease, rootLockHeld?: boolean, sourceContext?: object): () => void;

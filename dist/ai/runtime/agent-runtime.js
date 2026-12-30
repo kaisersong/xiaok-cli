@@ -1,3 +1,7 @@
+import { KimiPublicResumeHistory } from './kimi-public-resume.js';
+import { retainCommandResult } from '../tools/command-result.js';
+import { getModelFailure } from './model-failure.js';
+import { normalizeRuntimeError } from './runtime-errors.js';
 import { ModelStreamPhysicalOwner } from './model-stream-physical-owner.js';
 import { prepareCompoundRootIntentStageView } from '../../runtime/sol-pi/compound-provider-admission.js';
 import { assertDelegatedObservationOwner } from '../../runtime/sol-pi/delegated-session-owner.js';
@@ -24,6 +28,10 @@ import { MODEL_OUTPUT_CAP, MODEL_OUTPUT_TRUNCATION_MARKER } from '../../shared/s
 import { isStrictKimiK3Adapter, buildSynthesizedProviderContext, projectStrictToolExecutionContext, } from './provider-private-projection.js';
 import { streamCliChatTaskProviderConversation, streamCliSubagentProviderConversation, } from './provider-conversation-authorization.js';
 export class AgentRuntime {
+    restoredProviderHistory;
+    captureRestoredProviderHistory() { return this.restoredProviderHistory.captureRestored(); }
+    assertCompactionAllowed() { if (this.restoredProviderHistory.active)
+        throw Error('KIMI_K3_PUBLIC_RESUME_COMPACTION_UNSUPPORTED'); }
     modelPhysicalOwner;
     semanticCompactionOwner;
     onSemanticCompactionOutcome;
@@ -64,6 +72,7 @@ export class AgentRuntime {
         this.adapter = options.adapter;
         this.registry = options.registry;
         this.session = options.session;
+        this.restoredProviderHistory = new KimiPublicResumeHistory(this.session, () => this.adapter);
         this.semanticCompactionOwner = options.semanticCompactionOwner;
         this.onSemanticCompactionOutcome = options.onSemanticCompactionOutcome;
         if (this.semanticCompactionOwner)
@@ -91,6 +100,8 @@ export class AgentRuntime {
         const currentProfile = resolveRegisteredStrictKimiK3Profile(this.adapter);
         const nextProfile = resolveRegisteredStrictKimiK3Profile(adapter);
         if (requiresKimiK3HistoryMigration(currentProfile, nextProfile, this.session.getMessages().length)) {
+            if (this.restoredProviderHistory.active)
+                throw Error('KIMI_K3_PUBLIC_RESUME_MODEL_SWITCH_UNSUPPORTED');
             if (prepareCompoundRootIntentStageView(this.session).active)
                 throw Error('intent_stage_context_model_migration');
             const context = buildSynthesizedProviderContext('model-switch', this.session.getMessages());
@@ -154,6 +165,8 @@ export class AgentRuntime {
             else {
                 this.session.appendUserBlocks(input);
             }
+            let historyBeforeTurn;
+            let contextRetry = false;
             let iteration = 0;
             let emptyRetries = 0;
             const verificationToolCalls = [];
@@ -181,8 +194,17 @@ export class AgentRuntime {
                 const pendingInput = this.takePendingInput?.();
                 if (pendingInput)
                     this.session.appendUserText(pendingInput);
-                const stageViewActive = prepareCompoundRootIntentStageView(this.session).active;
-                if (this.pendingSubtaskBoundary && !stageViewActive) {
+                const { active: stageViewActive, messages: { length: messageCount } } = prepareCompoundRootIntentStageView(this.session);
+                // Everything appended since the user started this run, including queued instructions
+                // and completed tools, belongs to the retry and must survive verbatim.
+                const turnStart = (historyBeforeTurn ??= messageCount - (pendingInput ? 2 : 1));
+                const publicResume = this.restoredProviderHistory.active;
+                if (publicResume) {
+                    const request = this.restoredProviderHistory.project(this.session.getMessages(), stageViewActive);
+                    if (shouldCompact(estimateTokens(request) + estimateRequestOverheadTokens(this.systemPrompt, this.registry.getToolDefinitions()), this.contextLimit, this.compactThreshold))
+                        throw Error('KIMI_K3_PUBLIC_RESUME_CONTEXT_LIMIT_START_NEW_SESSION');
+                }
+                if (this.pendingSubtaskBoundary && !stageViewActive && !publicResume) {
                     // The host completion event can arrive inside tool.execute. Capture the
                     // candidate only after the complete result batch and queued input exist.
                     const sourceRevision = this.session.planCompaction().sourceRevision;
@@ -220,7 +242,7 @@ export class AgentRuntime {
                         catch { /* Diagnostics cannot break a run. */ }
                     }
                 }
-                if (!stageViewActive && !autoCompactionBlocked
+                if (!stageViewActive && !publicResume && !autoCompactionBlocked
                     && decideCompactionCandidate({ trigger: 'threshold' }).action === 'delegate-existing-threshold'
                     && shouldCompact(Math.max(estimateTokens(this.session.getMessages())
                         + estimateRequestOverheadTokens(this.systemPrompt, this.registry.getToolDefinitions()), getContextTokens(this.session.getUsage())), this.contextLimit, this.compactThreshold)) {
@@ -289,6 +311,29 @@ export class AgentRuntime {
                 for await (const chunk of recoverModelStream({
                     physicalRun,
                     signal: mergedSignal,
+                    compactContext: () => {
+                        if (contextRetry || autoCompactionBlocked || currentAssistantBlocks.length > 0
+                            || stageViewActive || publicResume || strictK3Run || this.observationOwner)
+                            return false;
+                        // A network retry may have appended partial output to the current turn.
+                        const liveMessageCount = this.session.getMessages().length;
+                        const plan = this.session.planCompaction(Math.max(1, liveMessageCount - turnStart));
+                        if (plan.sourceMessageCount !== liveMessageCount)
+                            return false;
+                        const { record } = this.session.applyCompaction(plan);
+                        if (!record)
+                            return false;
+                        contextRetry = true;
+                        autoCompactionBlocked = true;
+                        onEvent({ type: 'compact_triggered', runId: run.runId, summary: record.summary, compactionId: record.id });
+                        const usage = this.session.getUsage();
+                        onEvent({ type: 'usage_updated', runId: run.runId, usage: {
+                                ...usage, inputTokens: usage.inputTokens
+                                    + estimateRequestOverheadTokens(this.systemPrompt, this.registry.getToolDefinitions()),
+                            } });
+                        onEvent({ type: 'model_request_started', runId: run.runId });
+                        return true;
+                    },
                     onRetry: (notice) => {
                         const partial = currentAssistantBlocks.filter((block) => block.type === 'text').map(block => block.text).join('').slice(-12000);
                         currentAssistantBlocks = [];
@@ -301,12 +346,12 @@ export class AgentRuntime {
                     open: (requestSignal) => {
                         const runtime = this;
                         return (async function* () {
-                            const logicalInvocationId = `${run.runId}:${iteration}:recovery-${recoveryAttempt}`;
+                            const logicalInvocationId = `${run.runId}:${iteration}:recovery-${recoveryAttempt}${contextRetry ? ':compact' : ''}`;
                             toolProviderInvocationId = logicalInvocationId;
                             const tools = runtime.registry.getToolDefinitions();
                             const view = prepareCompoundRootIntentStageView(runtime.session, logicalInvocationId);
                             try {
-                                const messages = view.messages;
+                                const messages = runtime.restoredProviderHistory.project(view.messages, view.active);
                                 const options = runtime.buildInvocationOptions(requestSignal, invocationContext, messages);
                                 const prepared = runtime.observationOwner?.prepareRequest
                                     ? await runtime.observationOwner.prepareRequest({ logicalInvocationId, messages, tools,
@@ -413,6 +458,7 @@ export class AgentRuntime {
                         toolName: toolCall.name,
                         input: toolCall.input,
                     });
+                    let commandFact;
                     let observationProjectionFailure;
                     const toolExecutionContext = {
                         ...baseToolExecutionContext,
@@ -427,17 +473,21 @@ export class AgentRuntime {
                                 }
                                 catch (error) {
                                     observationProjectionFailure = { error };
-                                    const ok = isSuccessfulModelToolResult(nativeResult);
+                                    const ok = isSuccessfulModelToolResult(nativeResult, commandFact);
                                     return `${ok ? '' : 'Error: '}[tool execution ${ok ? 'completed' : 'failed'}; observation disclosure blocked]`;
                                 }
                             },
                         } : {}),
                         runtimeFactSink: {
-                            emit: (fact) => onEvent({
-                                type: 'tool_execution_fact',
-                                runId: run.runId,
-                                ...fact,
-                            }),
+                            emit: (fact) => {
+                                if (toolCall.name === 'bash' && fact.toolName === 'bash' && fact.factKind === 'command_result' && fact.invocationId === toolCall.id)
+                                    commandFact = retainCommandResult(commandFact, fact);
+                                onEvent({
+                                    type: 'tool_execution_fact',
+                                    runId: run.runId,
+                                    ...fact,
+                                });
+                            },
                         },
                     };
                     const supportsImages = resolveModelCapabilities(this.adapter).supportsImageInput;
@@ -454,7 +504,7 @@ export class AgentRuntime {
                             executionProgress: { progress: () => { this.reportActivity({ phase: 'tool', toolName: toolCall.name }); onEvent({ type: 'execution_progress', runId: run.runId }); }, wait: () => { }, resume: () => { } },
                         });
                         mergedSignal.throwIfAborted();
-                        invocationImages = toolImages.finish(isSuccessfulModelToolResult(result));
+                        invocationImages = toolImages.finish(isSuccessfulModelToolResult(result, commandFact));
                     }
                     finally {
                         toolImages.finish(false);
@@ -462,7 +512,7 @@ export class AgentRuntime {
                     // Registry guards cannot cover the microtask before this await resumes.
                     // Reject cancellation before spilling or retaining a successful result.
                     mergedSignal.throwIfAborted();
-                    const ok = isSuccessfulModelToolResult(result);
+                    const ok = isSuccessfulModelToolResult(result, commandFact);
                     const sessionSnapshot = this.session.exportSnapshot();
                     if (observationProjectionFailure) {
                         toolResults.push({ type: 'tool_result', tool_use_id: toolCall.id, content: result, is_error: !ok });
@@ -565,7 +615,10 @@ export class AgentRuntime {
                 this.session.appendUserToolResults(toolResults);
             }
             this.session.repairIncompleteToolCalls();
-            onEvent({ type: 'run_failed', runId: run.runId, error: normalized });
+            // Keep the thrown Error identity for owners; public events must not retain its raw payload/cause.
+            const shape = getModelFailure(normalized) ? normalizeRuntimeError(normalized) : undefined;
+            const publicError = shape ? Object.assign(new Error(shape.message), { code: shape.code, retryable: shape.retryable }) : normalized;
+            onEvent({ type: 'run_failed', runId: run.runId, error: publicError });
             throw normalized;
         }
         finally {

@@ -1,4 +1,5 @@
 import { createLocalSourceWriterLifetime } from '../verification/local-source-writer-lifetime.js';
+import { assertBeforeEffects } from '../verification/before-effects.js';
 import { createHash } from 'node:crypto';
 import { constants, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { writeFileAtomicallySync } from '../../utils/atomic-file.js';
@@ -42,8 +43,9 @@ export class MaterialRegistry {
         this.loadIndex();
         sourceWriters.set(this, createLocalSourceWriterLifetime('material_source'));
     }
-    async importMaterial(input) {
+    async importMaterial(input, beforeEffects) {
         return sourceWriter(this).runAsync(async () => {
+            assertBeforeEffects(beforeEffects);
             input = structuredClone(input);
             this.assertIndexWritable();
             validateMaterialTaskId(input.taskId);
@@ -51,8 +53,10 @@ export class MaterialRegistry {
                 || input.parseStatus !== undefined && !isMaterialParseStatus(input.parseStatus)
                 || input.parseSummary !== undefined && typeof input.parseSummary !== 'string')
                 throw Error('material_input_schema');
-            const workspaceRoot = await ensureRealDir(this.options.workspaceRoot);
+            const workspaceRoot = await ensureRealDir(this.options.workspaceRoot, beforeEffects);
+            assertBeforeEffects(beforeEffects);
             const sourceRealPath = await realpath(input.sourcePath);
+            assertBeforeEffects(beforeEffects);
             if (isMaterialPathInside(sourceRealPath, workspaceRoot)) {
                 throw new Error('unsafe material source path: source is already inside task workspace');
             }
@@ -62,19 +66,24 @@ export class MaterialRegistry {
                 throw new Error(`unsupported material format: ${ext || 'unknown'}`);
             }
             const sourceStat = await stat(sourceRealPath);
+            assertBeforeEffects(beforeEffects);
             if (!sourceStat.isFile()) {
                 throw new Error('unsupported material source: not a file');
             }
             if (sourceStat.size > this.options.maxBytes) {
                 throw new Error(`oversized material: ${sourceStat.size} bytes`);
             }
-            const taskRoot = await ensureChildDirectory(workspaceRoot, input.taskId);
-            const taskDir = await ensureChildDirectory(taskRoot, 'materials');
+            const taskRoot = await ensureChildDirectory(workspaceRoot, input.taskId, beforeEffects);
+            assertBeforeEffects(beforeEffects);
+            const taskDir = await ensureChildDirectory(taskRoot, 'materials', beforeEffects);
+            assertBeforeEffects(beforeEffects);
             const materialId = this.createMaterialId(workspaceRoot);
             const originalName = basename(sourceRealPath);
             const workspacePath = join(taskDir, `${materialId}${ext}`);
             await copyFile(sourceRealPath, workspacePath, constants.COPYFILE_EXCL);
+            assertBeforeEffects(beforeEffects);
             const sha256 = await hashFile(workspacePath);
+            assertBeforeEffects(beforeEffects);
             const record = {
                 materialId,
                 taskId: input.taskId,
@@ -89,8 +98,7 @@ export class MaterialRegistry {
                 parseSummary: input.parseSummary,
                 createdAt: this.options.now?.() ?? Date.now(),
             };
-            this.records.set(materialId, record);
-            await this.saveIndex();
+            await this.saveIndex(beforeEffects, () => this.records.set(materialId, record));
             return structuredClone(record);
         });
     }
@@ -113,8 +121,9 @@ export class MaterialRegistry {
     list(taskId) {
         return [...this.records.values()].filter((record) => record.taskId === taskId).map(record => structuredClone(record));
     }
-    async updateMaterialExtraction(materialId, extraction, text) {
+    async updateMaterialExtraction(materialId, extraction, text, beforeEffects) {
         return sourceWriter(this).runAsync(async () => {
+            assertBeforeEffects(beforeEffects);
             this.assertIndexWritable();
             if (Object.hasOwn(extraction, 'extractedTextPath'))
                 throw Error('material_extraction_target');
@@ -130,6 +139,7 @@ export class MaterialRegistry {
             let extractedTextPath;
             if (text !== undefined) {
                 extractedTextPath = await this.extractionTarget(existing);
+                assertBeforeEffects(beforeEffects);
                 writeFileAtomicallySync(extractedTextPath, text);
             }
             const updated = {
@@ -145,8 +155,7 @@ export class MaterialRegistry {
                 sourceFingerprint: extraction.sourceFingerprint,
                 extractionErrorCode: extraction.extractionErrorCode,
             };
-            this.records.set(materialId, updated);
-            await this.saveIndex();
+            await this.saveIndex(beforeEffects, () => this.records.set(materialId, updated));
             return structuredClone(updated);
         });
     }
@@ -271,9 +280,12 @@ export class MaterialRegistry {
                 throw error;
         }
     }
-    async saveIndex() {
+    async saveIndex(beforeEffects, beforeCommit) {
         try {
+            assertBeforeEffects(beforeEffects);
             await mkdir(this.options.workspaceRoot, { recursive: true });
+            assertBeforeEffects(beforeEffects);
+            beforeCommit?.();
             // Serialize the latest complete map in the same stack as its atomic commit.
             writeFileAtomicallySync(this.indexPath(), JSON.stringify({ ...this.indexEnvelope, records: [...this.records.values()] }, null, 2));
             this.indexFailure = undefined;
@@ -287,12 +299,15 @@ export class MaterialRegistry {
         return join(this.options.workspaceRoot, 'materials-index.json');
     }
 }
-async function ensureRealDir(path) {
+async function ensureRealDir(path, beforeEffects) {
+    assertBeforeEffects(beforeEffects);
     await mkdir(path, { recursive: true });
+    assertBeforeEffects(beforeEffects);
     return realpath(path);
 }
-async function ensureChildDirectory(parent, name) {
+async function ensureChildDirectory(parent, name, beforeEffects) {
     const child = join(parent, name);
+    assertBeforeEffects(beforeEffects);
     try {
         await mkdir(child);
     }
@@ -300,10 +315,13 @@ async function ensureChildDirectory(parent, name) {
         if (!isNodeErrorCode(error, 'EEXIST'))
             throw error;
     }
+    assertBeforeEffects(beforeEffects);
     const info = await lstat(child);
+    assertBeforeEffects(beforeEffects);
     if (!info.isDirectory() || info.isSymbolicLink())
         throw Error('material_task_path');
     const canonical = await realpath(child);
+    assertBeforeEffects(beforeEffects);
     if (!isMaterialPathInside(canonical, parent))
         throw Error('material_task_path');
     return canonical;

@@ -6,6 +6,7 @@ export interface CapturedGroupsRow {
     readonly json: Readonly<Record<string, unknown>>;
 }
 export declare function groupsObject(value: unknown): Record<string, unknown>;
+export declare function capturedGroupsSqlData(cells: Readonly<Record<string, CapturedSqliteCell>>): Record<string, unknown>;
 export declare function readCapturedGroupsRow(table: string, row: Readonly<{
     rowid: string;
     record: Readonly<Record<string, CapturedSqliteCell>>;

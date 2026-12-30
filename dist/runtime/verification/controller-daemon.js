@@ -1,4 +1,4 @@
-import { createRequire } from 'node:module';
+import BuiltinDatabase from '../../utils/builtin-sqlite.js';
 import { createHash } from 'node:crypto';
 import { mkdirSync, realpathSync, lstatSync, existsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -33,7 +33,7 @@ export async function createControllerDaemon(options) {
             throw Error('controller_lock_path');
     if (existsSync(lockPath + '-wal') || existsSync(lockPath + '-shm'))
         throw Error('controller_lock_wal');
-    const NativeDatabase = createRequire(import.meta.url)('better-sqlite3');
+    const NativeDatabase = BuiltinDatabase;
     const lock = new NativeDatabase(lockPath, { timeout: 0 });
     let grants;
     let journal;

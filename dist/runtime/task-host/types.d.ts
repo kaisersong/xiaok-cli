@@ -72,6 +72,7 @@ export interface NeedsUserQuestion {
     }>;
     expectedAttachments?: MaterialRole[];
     staleAfterEventId?: string;
+    owner?: import('./native-approval-owner.js').NativeApprovalOwnerMetadata;
 }
 export type UserAnswer = {
     questionId: string;
@@ -125,6 +126,14 @@ export interface TaskEventRecord {
     event: DesktopTaskEvent;
 }
 export type DesktopTaskEvent = {
+    type: 'ui_preview';
+    turnId: string;
+    toolUseId: string;
+    preview: {
+        title: string;
+        content: string;
+    } | null;
+} | {
     type: 'execution_health';
     state: import('../execution-health.js').ExecutionHealthState;
 } | {
@@ -157,6 +166,7 @@ export type DesktopTaskEvent = {
 } | {
     type: 'question_resolved';
     questionId: string;
+    answerText?: string;
 } | {
     type: 'task_cancelled';
     taskId: string;
@@ -181,6 +191,8 @@ export type DesktopTaskEvent = {
 } | {
     type: 'error';
     message: string;
+    retryable?: boolean;
+    code?: 'MODEL_TEXT_REPETITION_DETECTED';
 } | {
     type: 'canvas_tool_call';
     toolName: string;
@@ -224,7 +236,7 @@ export type DesktopTaskEvent = {
 };
 export type TaskSnapshotStatus = 'understanding' | 'running' | 'waiting_user' | 'completed' | 'failed' | 'cancelled';
 export type TaskPermissionMode = 'plan' | 'auto' | 'default';
-export type TaskContextSkipReason = 'missing' | 'invalid' | 'non_terminal' | 'self' | 'too_old';
+export type TaskContextSkipReason = 'missing' | 'invalid' | 'non_terminal' | 'self' | 'too_old' | 'unsettled' | 'before_unsettled';
 export interface TaskCreateContext {
     threadId?: string;
     taskIds?: string[];
@@ -293,6 +305,12 @@ export interface TaskMultiAgentPreparation {
     bootId: string;
 }
 export interface TaskSnapshot {
+    inputPreparation?: {
+        inputId: string;
+        inputRevision: string;
+    };
+    /** Original durable prepare fact; never an execution/launch capability. */
+    originalChildPreparation?: import('./default-dispatch-preparation.js').OriginalChildPreparation;
     /** Fresh read observation only; omitted for ordinary tasks, never persisted or used as a write grant. */
     readonly currentCompletion?: Exclude<InstalledCompletionObservation, {
         kind: 'ordinary';

@@ -1,1 +1,1 @@
-export declare function readCompoundDeletionBytes(file: string, remaining?: number): Buffer;
+export declare function readCompoundDeletionBytes(file: string, remaining?: number, context?: object): Buffer;

@@ -46,6 +46,11 @@ export function ArtifactStreamBlock({ entry, accessToken, compact = false, onAct
 
   const isInline = entry.display !== 'panel'
   const title = entry.title || entry.filename || 'Artifact'
+
+  if (entry.artifactRef && !isInline) {
+    return null
+  }
+
   // already have static artifact? render static iframe
   if (entry.artifactRef && isInline) {
     return (

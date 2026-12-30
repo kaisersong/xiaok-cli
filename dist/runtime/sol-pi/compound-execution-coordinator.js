@@ -38,7 +38,24 @@ function snapshotTools(tools) { return tools.map(tool => ({ tool, execute: tool.
 export function createCompoundExecutionCoordinator(options) {
     if (options.executionChain)
         assertSessionExecutionChainLeaf(options.executionChain, { authority: options.authority, sessionIdentity: options.sessionIdentity });
-    const globalSupervision = new AsyncLocalStorage();
+    const executionSupervisionStorage = new AsyncLocalStorage();
+    const executionSupervisionRows = new WeakMap();
+    const globalSupervision = {
+        getStore() {
+            const token = executionSupervisionStorage.getStore();
+            if (!token)
+                return undefined;
+            const row = executionSupervisionRows.get(token);
+            if (!row)
+                throw Error('compound_private_scope_unconfirmed');
+            return row;
+        },
+        run(row, work) {
+            const token = Object.freeze(Object.create(null));
+            executionSupervisionRows.set(token, row);
+            return executionSupervisionStorage.run(token, work);
+        }
+    };
     const noteCommittedRecord = (record) => { const active = globalSupervision.getStore(); if (active)
         active.issued = structuredClone(record); };
     const assertExecutionCurrent = () => { options.assertCurrent(); const active = globalSupervision.getStore(); active?.check(active.issued); };

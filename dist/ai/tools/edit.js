@@ -65,10 +65,11 @@ function generateUnifiedDiff(oldContent, newContent, filePath) {
 export function createEditTool(options = {}) {
     const cwd = options.cwd ?? process.cwd();
     const allowOutsideCwd = options.allowOutsideCwd ?? false;
+    const relativeToWorkspace = options.relativeToWorkspace ?? false;
     return {
         permission: 'write',
         compoundFilePrecondition(input) {
-            const filePath = assertWorkspacePath(String(input.file_path ?? ''), cwd, 'write', allowOutsideCwd);
+            const filePath = assertWorkspacePath(String(input.file_path ?? ''), cwd, 'write', allowOutsideCwd, undefined, relativeToWorkspace);
             let beforeHash = null;
             try {
                 beforeHash = createHash('sha256').update(readFileSync(filePath)).digest('hex');
@@ -85,7 +86,7 @@ export function createEditTool(options = {}) {
             inputSchema: {
                 type: 'object',
                 properties: {
-                    file_path: { type: 'string', description: '文件绝对路径' },
+                    file_path: { type: 'string', description: relativeToWorkspace ? '助理工作区内的相对路径或绝对路径' : '文件绝对路径' },
                     old_string: { type: 'string', description: '要替换的字符串（必须唯一）' },
                     new_string: { type: 'string', description: '替换后的字符串' },
                 },
@@ -94,7 +95,7 @@ export function createEditTool(options = {}) {
         },
         async execute(input, context) {
             const { file_path, old_string, new_string } = input;
-            const resolvedPath = assertWorkspacePath(file_path, cwd, 'write', allowOutsideCwd, options.outsideCwdGuard);
+            const resolvedPath = assertWorkspacePath(file_path, cwd, 'write', allowOutsideCwd, options.outsideCwdGuard, relativeToWorkspace);
             let content;
             try {
                 content = readFileSync(resolvedPath, 'utf-8');

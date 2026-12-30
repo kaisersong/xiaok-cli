@@ -10,7 +10,10 @@ export function assertProfileSourceNamespace(source) {
             throw Error('profile_source_namespace');
     }
     else {
-        const base = source.database.basename, main = base.replace(/-(?:journal|wal|shm)$/, '');
+        const base = source.database.basename;
+        if (source.snapshotFormat === 'root-nmp-ledger-v1' && base !== 'root-resource-v1.sqlite' || /^root-resource-v1\.sqlite(?:-journal|-wal|-shm)?$/.test(base) && source.snapshotFormat !== 'root-nmp-ledger-v1')
+            throw Error('profile_source_namespace');
+        const main = base.replace(/-(?:journal|wal|shm)$/, '');
         if (main !== base && isWriterLockSourceName(source.directory.canonicalPath, main))
             throw Error('profile_source_namespace');
         if (isWriterLockSourceName(source.directory.canonicalPath, base) && source.snapshotFormat !== 'writer-lock-sqlite-v1')

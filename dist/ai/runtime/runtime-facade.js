@@ -1,4 +1,3 @@
-import { runWithTurnOrigin } from '../../channels/turn-origin.js';
 import { isAbortError } from './abort-utils.js';
 import { normalizeRuntimeError } from './runtime-errors.js';
 import { createPromptCacheAffinity } from './prompt-cache-affinity.js';
@@ -29,26 +28,24 @@ export class RuntimeFacade {
                 throw buildError;
             }
             const normalized = normalizeRuntimeError(buildError);
-            throw new Error(`${normalized.code}: ${normalized.message}`);
+            throw new Error(`${normalized.code}: ${normalized.message}`, { cause: buildError });
         }
         try {
-            await runWithTurnOrigin({ source: request.source, initiator: request.initiator, channelTurnId: request.channelTurnId }, async () => {
-                const cacheKey = createPromptCacheAffinity(request.sessionId);
-                if (cacheKey) {
-                    if (onRuntimeEvent) {
-                        await this.options.agent.runTurn(input, onChunk, signal, { cacheKey }, onRuntimeEvent);
-                    }
-                    else {
-                        await this.options.agent.runTurn(input, onChunk, signal, { cacheKey });
-                    }
-                }
-                else if (onRuntimeEvent) {
-                    await this.options.agent.runTurn(input, onChunk, signal, undefined, onRuntimeEvent);
+            const cacheKey = createPromptCacheAffinity(request.sessionId);
+            if (cacheKey) {
+                if (onRuntimeEvent) {
+                    await this.options.agent.runTurn(input, onChunk, signal, { cacheKey }, onRuntimeEvent);
                 }
                 else {
-                    await this.options.agent.runTurn(input, onChunk, signal);
+                    await this.options.agent.runTurn(input, onChunk, signal, { cacheKey });
                 }
-            });
+            }
+            else if (onRuntimeEvent) {
+                await this.options.agent.runTurn(input, onChunk, signal, undefined, onRuntimeEvent);
+            }
+            else {
+                await this.options.agent.runTurn(input, onChunk, signal);
+            }
         }
         catch (runError) {
             if (signal?.aborted || isAbortError(runError)) {
@@ -56,7 +53,7 @@ export class RuntimeFacade {
                 throw runError;
             }
             const normalized = normalizeRuntimeError(runError);
-            throw new Error(`${normalized.code}: ${normalized.message}`);
+            throw new Error(`${normalized.code}: ${normalized.message}`, { cause: runError });
         }
     }
     /** Reset deduplication state (e.g. after skill install/uninstall). */

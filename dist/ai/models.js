@@ -61,7 +61,7 @@ export function buildOpenAIAdapterInit(binding, env = process.env) {
         }),
     };
 }
-export function createAdapterFromBinding(binding) {
+export function createAdapterFromBinding(binding, credentialResolver) {
     // 只透传 contextLimit：reasoningEffort 是 OpenAI-compatible 的请求字段，
     // Claude 用 thinking.type、Gemini 用别的机制，透传过去没有接收方。
     const capabilityOverrides = {
@@ -76,18 +76,18 @@ export function createAdapterFromBinding(binding) {
         providerType: binding.providerType,
     };
     if (binding.protocol === 'anthropic') {
-        return new ClaudeAdapter(binding.apiKey, binding.wireModel, binding.baseUrl, capabilityOverrides, catalogIdentity);
+        return new ClaudeAdapter(binding.apiKey, binding.wireModel, binding.baseUrl, capabilityOverrides, catalogIdentity, credentialResolver);
     }
     if (binding.protocol === 'openai_legacy') {
-        return new OpenAIAdapter(buildOpenAIAdapterInit(binding));
+        return new OpenAIAdapter({ ...buildOpenAIAdapterInit(binding), credentialResolver });
     }
     if (binding.protocol === 'openai_responses') {
-        return new OpenAIResponsesAdapter(binding.apiKey, binding.wireModel, binding.baseUrl, binding.headers, capabilityOverrides, catalogIdentity);
+        return new OpenAIResponsesAdapter(binding.apiKey, binding.wireModel, binding.baseUrl, binding.headers, capabilityOverrides, catalogIdentity, credentialResolver);
     }
     throw new Error(`未知的模型协议: ${binding.protocol}`);
 }
-export function createAdapter(rawConfig) {
-    return createAdapterFromBinding(resolveRuntimeModelBinding(rawConfig));
+export function createAdapter(rawConfig, credentialResolver) {
+    return createAdapterFromBinding(resolveRuntimeModelBinding(rawConfig, undefined, !credentialResolver), credentialResolver);
 }
 /**
  * 构造 System One（Jev）辅助决策模型适配器。

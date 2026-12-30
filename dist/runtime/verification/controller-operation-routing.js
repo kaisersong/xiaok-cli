@@ -1,3 +1,4 @@
+import { MAIN_ROOT_FAMILY_METHODS } from './main-root-family-enrollment-data.js';
 import { canonicalVerificationJson } from './protocol.js';
 import { COMPLETION_METHODS } from './completion-transport.js';
 /** Private installed routing. Renewing eligibility is not renewing native scope,
@@ -19,6 +20,8 @@ export function createControllerOperationRouting(input) {
             peer = structuredClone(peer);
             current();
             signal.throwIfAborted();
+            if (MAIN_ROOT_FAMILY_METHODS.includes(method))
+                return completion(method, payload, peer, signal);
             if (method === 'verification.recoverRequest') {
                 if (!verificationRecoverRequest)
                     throw Error('controller_verification_method');

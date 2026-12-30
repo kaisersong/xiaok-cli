@@ -51,6 +51,7 @@ export class Agent {
     }
     forceCompact() {
         this.assertHistoryMutationAllowed();
+        this.runtime.assertCompactionAllowed();
         return this.session.forceCompact();
     }
     getUsage() {
@@ -62,6 +63,7 @@ export class Agent {
     restoreSession(snapshot) {
         this.assertHistoryMutationAllowed();
         this.session.restoreSnapshot(snapshot);
+        return this.runtime.captureRestoredProviderHistory();
     }
     getSessionState() {
         return this.session;

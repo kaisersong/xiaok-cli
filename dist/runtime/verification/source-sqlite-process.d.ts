@@ -1,5 +1,8 @@
+import { type BrokerRoomQueryId } from './broker-room-source-schema.js';
+import { type BudgetQueryId } from './budget-source-queries.js';
+import { type TimedActionQueryId } from './timed-action-source-queries.js';
 import { type KSwarmStateQueryId } from './kswarm-state-source-schema.js';
-export type LosslessSourceQueryId = ArtifactWorkspaceQueryId | KSwarmStateQueryId;
+export type LosslessSourceQueryId = ArtifactWorkspaceQueryId | KSwarmStateQueryId | TimedActionQueryId | BudgetQueryId | BrokerRoomQueryId;
 import { type MetadataSessionRelationId } from './metadata-session-relation-manifest.js';
 import { type createInstalledRootBrokerClient } from './root-broker-client.js';
 import type { InstalledControllerLifetime } from './installed-controller-lifetime.js';
@@ -7,7 +10,7 @@ import { type MetadataSessionQueryId } from './metadata-session-query-manifest.j
 import { type ArtifactWorkspaceQueryId } from './artifact-workspace-source-schema.js';
 import { type CapturedSqliteCell } from './source-sqlite-cell.js';
 export interface SqliteCustodySource {
-    readonly snapshotFormat: 'session-sqlite-v1' | 'loop-sqlite-v1' | 'goal-sqlite-v1' | 'writer-lock-sqlite-v1' | 'codex-native-sqlite-v1' | 'codex-routes-sqlite-v1' | 'artifact-workspace-sqlite-v1' | 'kswarm-state-sqlite-v1' | 'multi-agent-groups-sqlite-v1';
+    readonly snapshotFormat: 'session-sqlite-v1' | 'loop-sqlite-v1' | 'goal-sqlite-v1' | 'writer-lock-sqlite-v1' | 'codex-native-sqlite-v1' | 'codex-routes-sqlite-v1' | 'artifact-workspace-sqlite-v1' | 'kswarm-state-sqlite-v1' | 'multi-agent-groups-sqlite-v1' | 'timed-actions-sqlite-v1' | 'harness-budget-sqlite-v1' | 'broker-room-sqlite-v1' | 'root-nmp-ledger-v1';
     readonly directory: Readonly<{
         canonicalPath: string;
         device: string;
@@ -38,6 +41,10 @@ export interface SqliteSourceCapture {
     sha256: string;
     physicalFiles: readonly Readonly<SqliteSourcePhysicalFile>[];
 }
+export interface SqliteSourcePhysicalObservation extends SqliteSourcePhysicalFile {
+    readonly index: number;
+    readonly sha256: string;
+}
 /** This is a private native-process driver, not an authorization or full-set
  * issuer. The installed broker supplies its pinned helper and approved sources.
  * Only the full broker composition may turn actual captures into an import cap. */
@@ -47,11 +54,17 @@ export declare function startSqliteSourceCustody(input: {
     sources: readonly SqliteCustodySource[];
     signal: AbortSignal;
 }): Promise<Readonly<{
+    /** A fresh observation of every original physical file, never retirement or
+     * evidence that a previous reviewed logical snapshot remains unchanged. */
+    capturePhysicalFiles(maximumPhysicalBytes?: number): Promise<Readonly<{}>>;
     checkCurrent(): Promise<void>;
     capture(maximumBytes?: number): Promise<Readonly<{}>>;
     close: () => Promise<void>;
 }>>;
 export declare function readSqliteSourceCapture(owner: object, token: object): readonly Readonly<SqliteSourceCapture>[];
+/** Immutable observed hashes only; a later physical action requires a new
+ * actual observation and its separate native authorization/currentness gate. */
+export declare function readSqliteSourcePhysicalFiles(owner: object, token: object): readonly Readonly<SqliteSourcePhysicalObservation>[];
 export declare function readSqliteSourceSchema(owner: object, token: object, index: number): readonly Readonly<{
     type: string;
     name: string;

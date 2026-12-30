@@ -1,6 +1,56 @@
 import * as crypto from 'node:crypto';
 import { OnnxEmbeddingEngine } from './onnx-engine.js';
+const liveClients = new Set();
+const heldModelSets = new WeakMap();
+/** Includes retiring and failed-close clients; only a settled physical close retires a local model. */
+export function getLiveEmbeddingModelIds() {
+    return [...new Set([...liveClients].flatMap(client => [...(heldModelSets.get(client) ?? [])]))];
+}
 export class EmbeddingClient {
+    operations = new Set();
+    state = 'open';
+    closing;
+    heldModels = new Set();
+    getModelId() { return this.config.model; }
+    admit(start) {
+        if (this.state !== 'open')
+            return Promise.reject(new Error('embedding_configuration_changed'));
+        const pending = start();
+        this.operations.add(pending);
+        const done = () => { this.operations.delete(pending); };
+        pending.then(done, done);
+        return pending;
+    }
+    async drain() { await Promise.allSettled([...this.operations]); }
+    async configure(config) {
+        if ((this.state !== 'open' && this.state !== 'unknown') || this.closing)
+            throw new Error('embedding_configuration_changed');
+        this.state = 'changing';
+        // Reserve the admitted target before any suspension; deletion must also protect in-flight choices.
+        if (config.provider === 'local')
+            this.heldModels.add(config.model);
+        try {
+            // This constructor only resolves model paths; inference initialization stays lazy.
+            const nextEngine = config.provider === 'local' ? new OnnxEmbeddingEngine(config.model) : null;
+            await this.drain();
+            // A prior failed release is retried here. No admission reopens until it really settles.
+            await this.onnxEngine?.close();
+            this.db.prepare('DELETE FROM memory_embeddings').run();
+            this.cache.clear();
+            this.config = { ...config };
+            this.onnxEngine = nextEngine;
+            this.onnxStatus = null;
+            this.onnxUnavailableWarned = false;
+            this.heldModels.clear();
+            if (config.provider === 'local')
+                this.heldModels.add(config.model);
+            this.state = 'open';
+        }
+        catch (error) {
+            this.state = 'unknown';
+            throw error;
+        }
+    }
     db;
     config;
     cache = new Map();
@@ -9,7 +59,11 @@ export class EmbeddingClient {
     onnxUnavailableWarned = false;
     constructor(db, config) {
         this.db = db;
-        this.config = config;
+        this.config = { ...config };
+        heldModelSets.set(this, this.heldModels);
+        liveClients.add(this);
+        if (config.provider === 'local')
+            this.heldModels.add(config.model);
         if (config.provider === 'local') {
             this.onnxEngine = new OnnxEmbeddingEngine(config.model);
         }
@@ -17,7 +71,8 @@ export class EmbeddingClient {
     cacheKey(text) {
         return 'cache:' + crypto.createHash('sha256').update(text).digest('hex');
     }
-    async embed(text) {
+    embed(text) { return this.admit(() => this.embedRaw(text)); }
+    async embedRaw(text) {
         const key = this.cacheKey(text);
         if (this.cache.has(key)) {
             return this.cache.get(key);
@@ -38,7 +93,8 @@ export class EmbeddingClient {
         const buf = Buffer.from(embedding.buffer);
         this.db.prepare("INSERT OR REPLACE INTO memory_embeddings (memory_id, layer, embedding, created_at) VALUES (?, -1, ?, datetime('now'))").run(key, buf);
     }
-    async embedBatch(texts) {
+    embedBatch(texts) { return this.admit(() => this.embedBatchRaw(texts)); }
+    async embedBatchRaw(texts) {
         const results = new Array(texts.length).fill(null);
         const toFetch = [];
         for (let i = 0; i < texts.length; i++) {
@@ -66,7 +122,10 @@ export class EmbeddingClient {
         }
         return results;
     }
-    async embedAndStore(memoryId, layer, text) {
+    embedAndStore(memoryId, layer, text) {
+        return this.admit(() => this.embedAndStoreRaw(memoryId, layer, text));
+    }
+    async embedAndStoreRaw(memoryId, layer, text) {
         const embedding = await this.embed(text);
         const buf = Buffer.from(embedding.buffer);
         this.db.prepare(`INSERT OR REPLACE INTO memory_embeddings (memory_id, layer, embedding, created_at)
@@ -74,6 +133,8 @@ export class EmbeddingClient {
         return embedding;
     }
     getStoredEmbedding(memoryId, layer) {
+        if (this.state !== 'open')
+            throw new Error('embedding_configuration_changed');
         const row = this.db.prepare('SELECT embedding FROM memory_embeddings WHERE memory_id = ? AND layer = ?').get(memoryId, layer);
         if (!row)
             return null;
@@ -112,9 +173,25 @@ export class EmbeddingClient {
         const data = await resp.json();
         return data.data.map(d => new Float32Array(d.embedding));
     }
-    async close() {
-        if (this.onnxEngine) {
-            await this.onnxEngine.close();
-        }
+    close() {
+        if (this.state === 'closed')
+            return Promise.resolve();
+        if (this.closing)
+            return this.closing;
+        if (this.state === 'changing')
+            return Promise.reject(new Error('embedding_configuration_changed'));
+        this.state = 'unknown';
+        const closing = (async () => {
+            await this.drain();
+            await this.onnxEngine?.close();
+            this.heldModels.clear();
+            liveClients.delete(this);
+            this.state = 'closed';
+        })();
+        this.closing = closing;
+        const done = () => { if (this.closing === closing)
+            this.closing = undefined; };
+        closing.then(done, done);
+        return closing;
     }
 }

@@ -21,6 +21,12 @@ export class NeedsUserQuestionCorrelator {
             answer,
         };
     }
+    clear(taskId, questionId) {
+        if (this.currentByTaskId.get(taskId)?.questionId === questionId)
+            this.currentByTaskId.delete(taskId);
+        if (this.questionsById.get(questionId)?.taskId === taskId)
+            this.questionsById.delete(questionId);
+    }
     getCurrent(taskId) {
         return this.currentByTaskId.get(taskId);
     }

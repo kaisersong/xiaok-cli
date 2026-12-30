@@ -47,7 +47,7 @@ export declare class Agent {
     forceCompact(): CompactionRecord | null;
     getUsage(): UsageStats;
     exportSession(): AgentSessionSnapshot;
-    restoreSession(snapshot: AgentSessionSnapshot): void;
+    restoreSession(snapshot: AgentSessionSnapshot): boolean;
     getSessionState(): AgentSessionState;
     setAdapter(adapter: ModelAdapter): void;
     setSystemPrompt(systemPrompt: string): void;

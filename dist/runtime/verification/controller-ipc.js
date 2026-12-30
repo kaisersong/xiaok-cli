@@ -1,3 +1,5 @@
+import { types as ipcTypes } from 'node:util';
+import { createRoomTurnCustody } from './original-sdk-custody.js';
 import { createServer, createConnection } from 'node:net';
 import { chmodSync, existsSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
@@ -123,75 +125,473 @@ export async function startControllerIpc(options) {
     return Object.freeze({ close() { return closing ??= new Promise(resolve => { for (const socket of sockets)
             socket.destroy(); server.close(() => { void Promise.allSettled([...pending]).then(() => resolve()); }); }); } });
 }
+const IpcPromise = Promise, ipcThen = Promise.prototype.then;
+const ipcApply = Reflect.apply, ipcDefine = Object.defineProperty;
+const ipcGet = WeakMap.prototype.get, ipcSet = WeakMap.prototype.set;
+const originalConnection = createConnection;
+const ipcEventPhase = Object.getOwnPropertyDescriptor(Event.prototype, 'eventPhase').get;
+const ipcCalls = new WeakMap();
+const ipcUnknown = () => { };
+/** Original local transport bookkeeping only; this is not daemon, guest,
+ * installed Main, engine-quiescence or resource-permit authorization. */
+export function readOriginalControllerIpcPhysicalFate(originalCall) {
+    if (!originalCall || typeof originalCall !== 'object' || ipcTypes.isProxy(originalCall))
+        throw Error('controller_ipc_physical_unknown');
+    const view = ipcApply(ipcGet, ipcCalls, [originalCall]);
+    if (!view)
+        throw Error('controller_ipc_physical_unknown');
+    return view;
+}
 export function callControllerIpc(socketPath, body, options = {}) {
     const { timeoutMs, signal, verifyServerPeer } = options;
     if (verifyServerPeer !== undefined && typeof verifyServerPeer !== 'function')
         throw Error('controller_server_peer_validator');
     endpoint(socketPath);
-    const delay = timeout(timeoutMs ?? 15000);
-    const request = frame(body);
+    const delay = timeout(timeoutMs ?? 15000), request = frame(body);
     const expiresAt = process.hrtime.bigint() + BigInt(delay) * 1000000n;
-    return new Promise((resolve, reject) => {
-        let settled = false;
-        let bytes = Buffer.alloc(0);
-        const socket = createConnection(socketPath);
-        const finish = (error, result) => {
-            if (settled)
-                return;
-            if (!error && process.hrtime.bigint() >= expiresAt)
-                error = Error('controller_ipc_timeout_unknown');
-            settled = true;
-            clearTimeout(timer);
-            signal?.removeEventListener('abort', abort);
-            socket.destroy();
-            bytes = Buffer.alloc(0);
-            if (error)
-                reject(error);
-            else
-                resolve(result);
-        };
-        const abort = () => finish(Error('controller_ipc_aborted_unknown'));
-        const timer = setTimeout(() => finish(Error('controller_ipc_timeout_unknown')), delay);
-        socket.on('error', error => finish(error));
-        socket.on('close', () => finish(Error('controller_ipc_closed_unknown')));
-        socket.on('connect', () => {
-            if (settled)
-                return;
+    const stock = createRoomTurnCustody();
+    const lifetime = Object.create(null);
+    const peerResource = Object.create(null);
+    if (verifyServerPeer)
+        ipcDefine(peerResource, 'callback', { __proto__: null, value: verifyServerPeer });
+    const retained = [];
+    let socket, timer;
+    let constructorEntered = false, timerEntered = false, socketClosed = false, sealed = false, unknown = false;
+    let pendingContinuations = 0, publishing = false, published = false, resourceSequence = 0;
+    let primaryPresent = false, primary, result;
+    let cleanup, cleanupFinished = false, physicalKnown = false;
+    let bytes = Buffer.alloc(0), abortInstalled = false;
+    let yes, no;
+    const originalCall = new IpcPromise((resolve, reject) => { yes = resolve; no = reject; });
+    let finishPhysical;
+    const physicalFinished = new IpcPromise(resolve => { finishPhysical = resolve; });
+    let closeSocket;
+    const closed = new IpcPromise(resolve => { closeSocket = resolve; });
+    const keep = (raw) => { retained[retained.length] = raw; };
+    const inventory = (raw) => { keep(raw); stock.inventory(raw); };
+    const first = (error) => {
+        if (!primaryPresent) {
+            primaryPresent = true;
+            primary = error;
+        }
+        try {
+            inventory(error);
+        }
+        catch (failure) {
+            keep(failure);
+            unknown = true;
             try {
-                const result = verifyServerPeer?.(socket);
-                if (result !== undefined) {
-                    if (result && typeof result.then === 'function')
-                        void Promise.resolve(result).catch(() => { });
-                    throw Error('controller_server_peer_sync_void');
+                stock.inventory(ipcUnknown);
+            }
+            catch (secondary) {
+                keep(secondary);
+            }
+        }
+    };
+    const opaque = () => {
+        unknown = true;
+        try {
+            stock.inventory(ipcUnknown);
+        }
+        catch (failure) {
+            keep(failure);
+        }
+    };
+    // Internal continuation count is only a finish barrier, never a resource
+    // queue. Inventory each derived tail after it settles, so cleanup cannot
+    // wait on its own pending promise inside the same custody.
+    const then = (raw, good, bad) => {
+        pendingContinuations++;
+        const tail = ipcApply(ipcThen, raw, [good, bad]);
+        ipcDefine(tail, 'constructor', { __proto__: null, value: IpcPromise });
+        keep(tail);
+        const complete = (rejected, value) => {
+            try {
+                if (rejected)
+                    finish(true, value);
+                inventory(tail);
+                inventory(value);
+            }
+            catch (failure) {
+                first(failure);
+                opaque();
+                finish(true, failure);
+            }
+            finally {
+                pendingContinuations--;
+                publish();
+            }
+        };
+        const observer = ipcApply(ipcThen, tail, [
+            (value) => complete(false, value),
+            (error) => complete(true, error),
+        ]);
+        ipcDefine(observer, 'constructor', { __proto__: null, value: IpcPromise });
+        keep(observer);
+        // Fixed final void sink: no foreign result can reject a detached tail.
+        keep(ipcApply(ipcThen, observer, [undefined, (failure) => {
+                first(failure);
+                opaque();
+                finish(true, failure);
+            }]));
+        return tail;
+    };
+    function publish() {
+        if (!cleanupFinished || pendingContinuations || publishing || published)
+            return;
+        publishing = true;
+        const complete = (rejected, failure) => {
+            publishing = false;
+            if (rejected && !primaryPresent)
+                first(failure);
+            if (pendingContinuations)
+                return;
+            published = true;
+            physicalKnown = !rejected && !unknown;
+            finishPhysical();
+            if (primaryPresent)
+                no(primary);
+            else if (!physicalKnown)
+                no(Error('controller_ipc_physical_unknown'));
+            else
+                yes(result);
+        };
+        const join = stock.waitPhysicalKnown();
+        keep(join);
+        const observer = ipcApply(ipcThen, join, [
+            () => complete(false), (failure) => complete(true, failure),
+        ]);
+        ipcDefine(observer, 'constructor', { __proto__: null, value: IpcPromise });
+        keep(observer);
+        keep(ipcApply(ipcThen, observer, [undefined, (failure) => {
+                first(failure);
+                opaque();
+                complete(true, failure);
+            }]));
+    }
+    const socketConsumer = async () => {
+        if (!socketClosed)
+            throw Error('controller_ipc_physical_unknown');
+    };
+    const lifetimeConsumer = () => undefined;
+    const peerConsumer = () => undefined;
+    let peerOwned = false;
+    const timerConsumer = () => {
+        const raw = clearTimeout(timer);
+        keep(raw);
+        return raw;
+    };
+    // Resolve data methods inside the pre-reserved SDK root. A late accessor
+    // cannot run before reservation or turn an unknown resource into a send.
+    const invokeMethod = (receiver, name, args, sending = false) => stock.consumeResource(function () {
+        if (sending)
+            current();
+        let node = receiver, method;
+        for (let depth = 0; node && depth < 128; depth++) {
+            if (ipcTypes.isProxy(node)) {
+                opaque();
+                throw Error('controller_ipc_physical_unknown');
+            }
+            const row = Object.getOwnPropertyDescriptor(node, name);
+            if (row) {
+                if (!Object.hasOwn(row, 'value') || typeof row.value !== 'function' || ipcTypes.isProxy(row.value)) {
+                    opaque();
+                    throw Error('controller_ipc_physical_unknown');
                 }
-                if (settled || signal?.aborted || process.hrtime.bigint() >= expiresAt)
-                    throw Error('controller_ipc_timeout_unknown');
-                socket.write(request);
+                method = row.value;
+                break;
             }
-            catch (error) {
-                finish(error instanceof Error ? error : Error('controller_server_peer_rejected'));
+            node = Object.getPrototypeOf(node);
+        }
+        if (!method) {
+            opaque();
+            throw Error('controller_ipc_physical_unknown');
+        }
+        ipcDefine(lifetime, 'method' + resourceSequence++, { __proto__: null, value: method });
+        if (sending)
+            current();
+        const raw = ipcApply(method, receiver, args);
+        keep(raw);
+        // A fluent self-return is the exact resource already held by this stock.
+        return raw === socket ? undefined : raw;
+    }, receiver === socket ? socket : lifetime, []);
+    const watch = (raw) => {
+        keep(raw);
+        then(raw, () => undefined, error => { finish(true, error); });
+    };
+    const current = () => {
+        if (sealed || signal?.aborted || process.hrtime.bigint() >= expiresAt)
+            throw Error('controller_ipc_timeout_unknown');
+        stock.local();
+    };
+    const callback = (work) => {
+        const raw = stock.consumeResource(() => {
+            const outcome = work();
+            keep(outcome);
+            return outcome;
+        }, socket ?? lifetime, []);
+        watch(raw);
+    };
+    const abort = (event) => callback(async () => {
+        // Stop future writes synchronously, before awaiting the original Event's
+        // visible SDK tails. The Event is a resource observation, never authority.
+        finish(true, Error('controller_ipc_aborted_unknown'));
+        if (event === undefined)
+            return;
+        const consumeEvent = () => undefined;
+        try {
+            await stock.sdk(() => event, undefined, [], {
+                accept(value) {
+                    if (value !== event || ipcTypes.isProxy(value))
+                        return false;
+                    ipcApply(ipcEventPhase, value, []);
+                    return true;
+                },
+                consumer: consumeEvent, strictProxyGraph: true,
+            });
+        }
+        catch (failure) {
+            first(failure);
+            opaque();
+        }
+        finally {
+            try {
+                await stock.consumeResource(consumeEvent, event, []);
             }
-        });
-        socket.on('data', chunk => {
-            if (settled)
-                return;
-            if (bytes.length + chunk.length > maximumBytes + 4) {
-                finish(Error('controller_ipc_frame_limit'));
-                return;
+            catch (failure) {
+                first(failure);
+                opaque();
             }
-            bytes = Buffer.concat([bytes, chunk]);
-            if (bytes.length < 4)
-                return;
-            const size = bytes.readUInt32BE(0);
-            if (size > maximumBytes || bytes.length > size + 4) {
-                finish(Error('controller_ipc_frame_limit'));
-                return;
-            }
-            if (bytes.length === size + 4)
-                finish(undefined, bytes.subarray(4));
-        });
-        signal?.addEventListener('abort', abort, { once: true });
-        if (signal?.aborted)
-            abort();
+        }
     });
+    function finish(rejected, error, value) {
+        if (rejected)
+            first(error);
+        if (sealed)
+            return;
+        if (!rejected && process.hrtime.bigint() >= expiresAt)
+            first(Error('controller_ipc_timeout_unknown'));
+        sealed = true;
+        result = value;
+        bytes = Buffer.alloc(0);
+        cleanup = then(new IpcPromise(resolve => resolve()), async () => {
+            // Every independent negative operation is attempted, even after another
+            // cleanup throws. A thrown cleanup is not evidence it never entered.
+            if (timer) {
+                try {
+                    await stock.consumeResource(timerConsumer, timer, []);
+                }
+                catch (failure) {
+                    first(failure);
+                    opaque();
+                }
+            }
+            if (abortInstalled && signal) {
+                try {
+                    await invokeMethod(signal, 'removeEventListener', ['abort', abort]);
+                }
+                catch (failure) {
+                    first(failure);
+                    opaque();
+                }
+            }
+            if (socket) {
+                let destructionKnown = false;
+                try {
+                    await invokeMethod(socket, 'destroy', []);
+                    destructionKnown = true;
+                }
+                catch (failure) {
+                    first(failure);
+                    opaque();
+                }
+                if (destructionKnown)
+                    await closed;
+                if (socketClosed) {
+                    try {
+                        await stock.consumeResource(socketConsumer, socket, []);
+                    }
+                    catch (failure) {
+                        first(failure);
+                        opaque();
+                    }
+                }
+            }
+            else if (constructorEntered)
+                opaque();
+            if (peerOwned && verifyServerPeer) {
+                try {
+                    await stock.consumeResource(peerConsumer, peerResource, []);
+                }
+                catch (failure) {
+                    first(failure);
+                    opaque();
+                }
+            }
+            try {
+                await stock.consumeResource(lifetimeConsumer, lifetime, []);
+            }
+            catch (failure) {
+                first(failure);
+                opaque();
+            }
+            stock.seal();
+            cleanupFinished = true;
+        }, failure => { first(failure); opaque(); throw failure; });
+        then(cleanup, () => undefined, failure => {
+            first(failure);
+            opaque();
+            cleanupFinished = true;
+        });
+    }
+    const view = Object.freeze({
+        async waitKnown() {
+            // The operation remains active until its own ordinary finish is reached.
+            await physicalFinished;
+            if (cleanup)
+                await cleanup;
+            if (!cleanupFinished || !physicalKnown)
+                throw Error('controller_ipc_physical_unknown');
+            stock.assertPhysicalKnown();
+        },
+        assertKnown() {
+            if (!cleanupFinished || !physicalKnown)
+                throw Error('controller_ipc_physical_unknown');
+            stock.assertPhysicalKnown();
+        },
+    });
+    ipcApply(ipcSet, ipcCalls, [originalCall, view]);
+    const birth = stock.sdk(() => lifetime, undefined, [], {
+        accept: value => value === lifetime, consumer: lifetimeConsumer,
+    });
+    then(birth, () => {
+        const preparePeer = verifyServerPeer ? stock.sdk(() => peerResource, undefined, [], {
+            accept: value => value === peerResource, consumer: peerConsumer,
+        }) : new IpcPromise(resolve => resolve());
+        then(preparePeer, () => {
+            peerOwned = !!verifyServerPeer;
+            const acquisition = stock.sdk(() => {
+                constructorEntered = true;
+                const acquired = originalConnection(socketPath);
+                socket = acquired;
+                keep(acquired);
+                return acquired;
+            }, undefined, [], {
+                accept: value => !!socket && value === socket,
+                consumer: socketConsumer,
+            });
+            then(acquisition, () => {
+                if (!socket) {
+                    opaque();
+                    finish(true, Error('controller_ipc_physical_unknown'));
+                    return;
+                }
+                const listen = (name, listener) => watch(invokeMethod(socket, 'on', [name, listener]));
+                listen('error', (error) => callback(() => finish(true, error)));
+                listen('close', () => {
+                    socketClosed = true;
+                    closeSocket();
+                    callback(() => {
+                        if (!sealed)
+                            finish(true, Error('controller_ipc_closed_unknown'));
+                    });
+                });
+                listen('connect', () => callback(async () => {
+                    if (sealed)
+                        return;
+                    try {
+                        if (verifyServerPeer) {
+                            // A peer verifier must remain synchronously void. Its original
+                            // nonvoid Promise is still inventoried and drained, never trusted.
+                            let returned;
+                            const call = stock.consumeResource(() => {
+                                returned = verifyServerPeer(socket);
+                                keep(returned);
+                                return returned;
+                            }, socket, []);
+                            // Its immediate return is checked without assimilating foreign raw.
+                            watch(call);
+                            if (returned !== undefined)
+                                throw Error('controller_server_peer_sync_void');
+                            await call;
+                        }
+                        current();
+                        const write = invokeMethod(socket, 'write', [request], true);
+                        await write;
+                    }
+                    catch (failure) {
+                        finish(true, failure);
+                    }
+                }));
+                listen('data', (chunk) => callback(async () => {
+                    try {
+                        // Even a sealed/failed operation owns actual SDK callback
+                        // arguments. The existing private lifetime resource scans
+                        // their data/symbol graph without granting new effects.
+                        if (ipcTypes.isProxy(chunk) || !Buffer.isBuffer(chunk)) {
+                            inventory(chunk);
+                            opaque();
+                            throw Error('controller_ipc_physical_unknown');
+                        }
+                        keep(chunk);
+                        const slot = 'chunk' + resourceSequence++;
+                        ipcDefine(lifetime, slot, { __proto__: null, value: chunk, configurable: true });
+                        let scan;
+                        try {
+                            scan = stock.consumeResource(() => undefined, lifetime, []);
+                        }
+                        finally {
+                            Reflect.deleteProperty(lifetime, slot);
+                        }
+                        // The fixed consumer scans synchronously at both sides.
+                        // Its Promise/outcome tails remain in the original stock;
+                        // deleting our projection cannot delete those held tails.
+                        await scan;
+                        if (!sealed) {
+                            if (bytes.length + chunk.length > maximumBytes + 4)
+                                finish(true, Error('controller_ipc_frame_limit'));
+                            else {
+                                bytes = Buffer.concat([bytes, chunk]);
+                                if (bytes.length >= 4) {
+                                    const size = bytes.readUInt32BE(0);
+                                    if (size > maximumBytes || bytes.length > size + 4)
+                                        finish(true, Error('controller_ipc_frame_limit'));
+                                    else if (bytes.length === size + 4)
+                                        finish(false, undefined, bytes.subarray(4));
+                                }
+                            }
+                        }
+                    }
+                    catch (failure) {
+                        finish(true, failure);
+                    }
+                }));
+                const timerBirth = stock.sdk(() => {
+                    timerEntered = true;
+                    timer = setTimeout(() => callback(() => finish(true, Error('controller_ipc_timeout_unknown'))), delay);
+                    return timer;
+                }, undefined, [], {
+                    accept: value => value === timer, consumer: timerConsumer,
+                });
+                then(timerBirth, () => undefined, failure => {
+                    if (timerEntered && !timer)
+                        opaque();
+                    finish(true, failure);
+                });
+                if (signal) {
+                    // Reserve removal before add: addEventListener itself can synchronously
+                    // reenter abort/finish and then throw before returning its raw value.
+                    abortInstalled = true;
+                    watch(invokeMethod(signal, 'addEventListener', ['abort', abort, { once: true }]));
+                    if (signal.aborted)
+                        abort();
+                }
+            }, error => {
+                if (!socket)
+                    opaque();
+                finish(true, error);
+            });
+        }, error => { peerOwned = !!verifyServerPeer; finish(true, error); });
+    }, error => { opaque(); finish(true, error); });
+    return originalCall;
 }

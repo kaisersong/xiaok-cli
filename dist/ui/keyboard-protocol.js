@@ -1,5 +1,10 @@
 import { stdin, stdout } from 'node:process';
 let owners = 0;
+let escapeDisambiguationConfirmed = false;
+/** Device replies are safe to frame only after a real disambiguated ESC. */
+export function canMeasureTerminalCursor() {
+    return owners > 0 && escapeDisambiguationConfirmed;
+}
 function restoreKeyboardProtocol() {
     if (owners === 0)
         return;
@@ -38,6 +43,8 @@ export function normalizeEnhancedKeys(bytes) {
         return bytes;
     // latin1 is lossless for split UTF-8 chunks; InputReader's StringDecoder owns UTF-8.
     const normalized = bytes.toString('latin1').replace(/\x1b\[(\d+)(?:;(\d+))?u/g, (sequence, codeText, modifierText) => {
+        if (owners > 0 && sequence === '\x1b[27u')
+            escapeDisambiguationConfirmed = true;
         const code = Number(codeText);
         const modifier = Number(modifierText ?? 1);
         if (modifier === 5 && code >= 97 && code <= 122) {

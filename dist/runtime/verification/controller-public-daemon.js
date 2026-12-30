@@ -1,3 +1,4 @@
+import { MAX_PUBLICATION_PAGE_BYTES } from './publication-page-size.js';
 import { METADATA_CAPACITY_METHODS } from './metadata-capacity-protocol.js';
 import { APPLICATION_METHODS } from './application-transport.js';
 import { ARCHIVE_METHODS } from './archive-transport.js';
@@ -44,7 +45,7 @@ export async function startPublicController(options) {
             let result;
             try {
                 signal.throwIfAborted();
-                result = request.method === 'controller.identity' ? { serviceEpoch, requestTicket: tickets.issue(principal) } : await invoke(request.method, request.payload, connectionPeer, signal);
+                result = request.method === 'controller.identity' ? { serviceEpoch, requestTicket: tickets.issue(principal), publicationReadPageBytes: MAX_PUBLICATION_PAGE_BYTES } : await invoke(request.method, request.payload, connectionPeer, signal);
             }
             catch {
                 result = { error: { code: 'controller_operation_rejected' } };

@@ -1,4 +1,4 @@
-import { segmentQuery } from './segment.js';
+import { segmentQueryAsync } from './segment.js';
 /**
  * Build FTS5 query from segmented tokens.
  * Each token is quoted and connected with OR for recall.
@@ -13,7 +13,8 @@ function buildFtsQuery(segmentedQuery) {
 }
 export async function hybridSearch(db, embeddingClient, query, options = {}) {
     const { bm25Weight = 0.5, vectorWeight = 0.3, rrfK = 60, limit = 10, layers = [0, 1, 2, 3], } = options;
-    const segmentedQuery = segmentQuery(query);
+    // Off-thread dictionary load: building the first prompt must not block the event loop.
+    const segmentedQuery = await segmentQueryAsync(query);
     if (segmentedQuery.trim() === '') {
         // Empty query: return recent L1 entries as a recency fallback
         const rows = db.prepare(`SELECT id, summary, tags, scope, mem_type, cwd, created_at
@@ -79,7 +80,7 @@ function bm25Search(db, ftsQuery, segmentedQuery, layers) {
     if (layers.includes(0) && ftsQuery) {
         try {
             const rows = db.prepare(`
-        SELECT r.id, r.content, r.session_id, r.role, r.created_at
+        SELECT r.id, r.content, r.session_id, r.role, r.created_at, r.scope, r.cwd, r.mem_type
         FROM memory_l0_fts f
         JOIN memory_l0_raw r ON r.rowid = f.rowid
         WHERE memory_l0_fts MATCH ?
@@ -89,7 +90,7 @@ function bm25Search(db, ftsQuery, segmentedQuery, layers) {
             for (const row of rows) {
                 results.push({
                     id: row.id, layer: 0, content: row.content,
-                    metadata: { sessionId: row.session_id, role: row.role, createdAt: row.created_at },
+                    metadata: { sessionId: row.session_id, role: row.role, createdAt: row.created_at, scope: row.scope, cwd: row.cwd, mem_type: row.mem_type },
                     rank: ++rank,
                 });
             }
@@ -181,7 +182,7 @@ function cosineSimilarity(a, b) {
 }
 function getLayerContent(db, id, layer) {
     const tableMap = {
-        0: { table: 'memory_l0_raw', textCol: 'content', metaCols: ['session_id', 'role', 'created_at'] },
+        0: { table: 'memory_l0_raw', textCol: 'content', metaCols: ['session_id', 'role', 'created_at', 'scope', 'cwd', 'mem_type'] },
         1: { table: 'memory_l1_extracted', textCol: 'summary', metaCols: ['tags', 'scope', 'mem_type', 'cwd', 'created_at'] },
         2: { table: 'memory_l2_scenario', textCol: 'scenario', metaCols: ['key_facts', 'scope', 'cwd', 'created_at'] },
         3: { table: 'memory_l3_persona', textCol: 'trait', metaCols: ['evidence', 'confidence', 'scope', 'cwd', 'created_at'] },

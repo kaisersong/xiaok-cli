@@ -41,7 +41,7 @@ type MountedProposal = Common & ({
 export declare function buildDockerMountedRequest(raw: MountedProposal): {
     WorkingDir: string;
     Labels: {
-        'xiaok.role': "holder" | "worker";
+        'xiaok.role': "worker" | "holder";
         'xiaok.attempt': string;
         'xiaok.scope': string;
         'xiaok.seccomp': string;

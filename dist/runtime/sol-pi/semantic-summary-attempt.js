@@ -10,6 +10,14 @@ import { readSemanticSnapshotCandidate } from './semantic-snapshot.js';
 import { qualifySemanticPrice, assertSemanticPriceQualification, semanticPriceEvidenceRevision } from './semantic-price-qualification.js';
 import { createSingleRequestHttpsFetch } from './single-request-https.js';
 const attempts = new WeakMap();
+const modelTransports = new WeakMap();
+const readModelTransport = WeakMap.prototype.get, writeModelTransport = WeakMap.prototype.set, applyModelTransport = Reflect.apply;
+export function readOriginalSemanticSummaryModelTransport(ref) {
+    const row = applyModelTransport(readModelTransport, modelTransports, [ref]);
+    if (!row)
+        throw Error('SEMANTIC_SUMMARY_ORIGINAL_TRANSPORT_REQUIRED');
+    return row;
+}
 const grants = new WeakMap();
 function denied(reason = 'INVALID') { throw Error(`SEMANTIC_SUMMARY_${reason}`); }
 function current(attempt) {
@@ -104,14 +112,7 @@ export function resolveSemanticSummaryAttempt(attempt) {
         denied('ALREADY_USED');
     value.input.lease.assertCurrent();
     value.resolved = true;
-    const raw = createSingleRequestHttpsFetch({ destination: value.input.destination, expectedBody: value.input.serializedBody,
-        timeoutMs: 120000, maxResponseBytes: 16 * 1024 * 1024, signal: value.input.signal,
-        trackPhysicalDrain: work => { value.input.lease.trackInFlight(work); } });
-    let claimed = false;
-    const guarded = async (input, init) => {
-        if (claimed || value.finished)
-            denied('ALREADY_USED');
-        claimed = true;
+    const assertSourceCurrent = () => {
         value.input.lease.assertCurrent();
         value.input.signal?.throwIfAborted();
         assertSynchronousSessionHook(value.input.assertBoundaryCurrent);
@@ -119,10 +120,23 @@ export function resolveSemanticSummaryAttempt(attempt) {
         if (!policy || Date.now() >= policy.expiresAt || Date.now() >= policy.pricing.validUntil)
             denied('EXPIRED');
         assertSemanticPriceQualification(value.priceQualification, value.priceBinding);
+    };
+    const raw = createSingleRequestHttpsFetch({ destination: value.input.destination, expectedBody: value.input.serializedBody,
+        timeoutMs: 120000, maxResponseBytes: 16 * 1024 * 1024, signal: value.input.signal,
+        trackPhysicalDrain: work => { value.input.lease.trackInFlight(work); },
+        sourceHooks: { beforeTransport() { assertSourceCurrent(); }, observeRawFailure() { } } });
+    let claimed = false;
+    const guarded = async (input, init) => {
+        if (claimed || value.finished)
+            denied('ALREADY_USED');
+        claimed = true;
+        assertSourceCurrent();
         return raw(input, init);
     };
+    const modelTransport = Object.freeze(Object.create(null));
+    applyModelTransport(writeModelTransport, modelTransports, [modelTransport, Object.freeze({ fetch: guarded, physicalFetch: raw })]);
     value.fetch = guarded;
-    return { fetch: guarded, maxOutputTokens: value.maxOutputTokens };
+    return { fetch: guarded, maxOutputTokens: value.maxOutputTokens, modelTransport };
 }
 /** Failure remains charged. This never rewrites conversation history or refunds money. */
 export async function finishSemanticSummaryAttempt(attempt, status) {
@@ -139,7 +153,6 @@ export async function finishSemanticSummaryAttempt(attempt, status) {
     value.finished = true;
     return { ...nextSnapshot, ...receipt };
 }
-/** Commit only a host-built strict candidate; budget was already persisted independently. */
 export async function commitSemanticSummarySnapshot(attempt, candidate) {
     const value = current(attempt);
     if (!value.finished || value.committed)

@@ -5,7 +5,25 @@ import { getCompoundPublicationOwnerBinding } from './compound-managed-lifecycle
 import { getObservationSessionOwnerHostBinding } from './observation-session-owner.js';
 import { createProducerWindowQueue } from './producer-window-queue.js';
 import { inspectConsumedCompoundProviderAttempt } from './compound-provider-admission.js';
-const queues = new WeakMap(), currentProducer = new AsyncLocalStorage();
+const queues = new WeakMap();
+const publicationProducerStorage = new AsyncLocalStorage();
+const publicationProducerRows = new WeakMap();
+const currentProducer = {
+    getStore() {
+        const token = publicationProducerStorage.getStore();
+        if (!token)
+            return undefined;
+        const row = publicationProducerRows.get(token);
+        if (!row)
+            throw Error('compound_private_scope_unconfirmed');
+        return row;
+    },
+    run(row, work) {
+        const token = Object.freeze(Object.create(null));
+        publicationProducerRows.set(token, row);
+        return publicationProducerStorage.run(token, work);
+    }
+};
 const finalPublications = new WeakMap();
 const activeProducers = new WeakMap();
 const windowOrigins = new WeakMap();

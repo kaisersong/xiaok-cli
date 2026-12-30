@@ -1,6 +1,6 @@
 import type { ExecutionWriteContext } from './execution-command-dispatch.js';
 import { createApprovedBlackboxStager } from './approved-blackbox-stager.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type initializeInstalledMacEngine } from './installed-engine.js';
 import { type createInstalledEngineQualification } from './installed-engine-qualification.js';
 import type { createVerificationBlobBudget } from './blob-budget.js';

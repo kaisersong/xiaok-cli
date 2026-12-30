@@ -1,3 +1,5 @@
+import { sessionReadSdk, sessionReadStatKind } from './source-read-sdk.js';
+import { createKnownDirectoryWriterFence } from '../../../runtime/verification/known-directory-writer-fence.js';
 import { assertOrdinarySourceWriterRoute, observeOrdinaryDirectoryWriter } from '../../../runtime/verification/ordinary-source-writer-observation.js';
 import { constants, openSync, closeSync, fstatSync, readSync, lstatSync, existsSync, realpathSync, mkdirSync, unlinkSync, opendirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -5,6 +7,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { writeFileAtomicallySync, syncDirectoryTreeStrict } from '../../../utils/atomic-file.js';
 export const SESSION_ALIAS_RESERVED_BYTES = 1024 * 1024;
+export const SESSION_ALIAS_HOLDER_DIRECTORY = '.canonical-session-aliases';
 const INDEX_LIMIT = 128 * 1024, MARKER_LIMIT = 2048, ROWS_LIMIT = 256;
 const keys = ['aliasId', 'holderRoot', 'holderId', 'targetSessionId', 'domainInitializationId', 'domainGeneration'];
 function fail(reason) { throw Error(`session_alias_${reason}`); }
@@ -23,41 +26,53 @@ export function captureSessionAlias(value) {
         fail('generation');
     return next;
 }
-function read(path, limit) {
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+function read(path, limit, context) {
+    const fd = sessionReadSdk(context, 'fd-open-read', openSync, [path, constants.O_RDONLY | constants.O_NOFOLLOW]);
+    let bodyFailure, result;
     try {
-        const stat = fstatSync(fd);
-        if (!stat.isFile() || stat.size > limit)
+        const stat = sessionReadSdk(context, 'fd-stat', fstatSync, [fd]);
+        if (!sessionReadStatKind(stat, 'file') || stat.size > limit)
             fail('file_limit');
         const buffer = Buffer.alloc(limit + 1);
         let n = 0;
         while (n < buffer.length) {
-            const count = readSync(fd, buffer, n, buffer.length - n, null);
+            const count = sessionReadSdk(context, 'fd-read', readSync, [fd, buffer, n, buffer.length - n, null]);
             if (!count)
                 break;
             n += count;
         }
         if (n > limit)
             fail('file_limit');
-        return JSON.parse(buffer.subarray(0, n).toString('utf8'));
+        result = JSON.parse(buffer.subarray(0, n).toString('utf8'));
     }
-    finally {
-        closeSync(fd);
+    catch (error) {
+        bodyFailure = { error };
     }
+    try {
+        sessionReadSdk(context, 'fd-close', closeSync, [fd]);
+    }
+    catch (error) {
+        if (bodyFailure)
+            throw new AggregateError([bodyFailure.error, error], 'session_read_and_close_failed', { cause: bodyFailure.error });
+        throw error;
+    }
+    if (bodyFailure)
+        throw bodyFailure.error;
+    return result;
 }
 const index = (root) => join(root, '.session-aliases.json');
 const enabled = (root) => join(root, '.session-aliases-enabled');
-export function readSessionAliases(root) {
-    if (!existsSync(index(root))) {
-        if (existsSync(enabled(root)))
+export function readSessionAliases(root, context) {
+    if (!sessionReadSdk(context, 'boolean', existsSync, [index(root)])) {
+        if (sessionReadSdk(context, 'boolean', existsSync, [enabled(root)]))
             fail('inventory_missing');
         return [];
     }
-    if (!existsSync(enabled(root)))
+    if (!sessionReadSdk(context, 'boolean', existsSync, [enabled(root)]))
         fail('inventory_unregistered');
-    if (read(enabled(root), 64) !== 1)
+    if (read(enabled(root), 64, context) !== 1)
         fail('inventory_marker');
-    return parseSessionAliasRows(read(index(root), INDEX_LIMIT));
+    return parseSessionAliasRows(read(index(root), INDEX_LIMIT, context));
 }
 /** Original index schema, shared with captured bytes without filesystem reads. */
 export function parseSessionAliasRows(value) {
@@ -90,7 +105,7 @@ export function reserveSessionAliasBytes(root, requested = false) {
 function assertAliasFileBudget(root, rows) {
     const known = new Map();
     for (const row of rows) {
-        const directory = join(row.holderRoot, '.canonical-session-aliases');
+        const directory = join(row.holderRoot, SESSION_ALIAS_HOLDER_DIRECTORY);
         let names = known.get(directory);
         if (!names)
             known.set(directory, names = new Set());
@@ -150,22 +165,28 @@ function write(root, rows) {
     writeFileAtomicallySync(index(root), bytes, { requireDirectorySync: true });
 }
 function marker(root, binding) { return { version: 1, canonicalRoot: resolve(root), binding }; }
-function markerPath(binding) { return join(binding.holderRoot, '.canonical-session-aliases', createHash('sha256').update(binding.holderId).digest('hex') + '.json'); }
-function verifyHolder(binding) {
-    const stat = lstatSync(binding.holderRoot);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(binding.holderRoot) !== binding.holderRoot)
+function markerPath(binding) { return join(binding.holderRoot, SESSION_ALIAS_HOLDER_DIRECTORY, createHash('sha256').update(binding.holderId).digest('hex') + '.json'); }
+function verifyHolder(binding, context) {
+    const stat = sessionReadSdk(context, 'stat', lstatSync, [binding.holderRoot]);
+    if (!sessionReadStatKind(stat, 'directory') || sessionReadStatKind(stat, 'symlink') || sessionReadSdk(context, 'string', realpathSync, [binding.holderRoot]) !== binding.holderRoot)
         fail('holder_changed');
-    const directory = join(binding.holderRoot, '.canonical-session-aliases');
-    if (existsSync(directory)) {
-        const dir = lstatSync(directory);
-        if (!dir.isDirectory() || dir.isSymbolicLink())
+    const directory = join(binding.holderRoot, SESSION_ALIAS_HOLDER_DIRECTORY);
+    if (sessionReadSdk(context, 'boolean', existsSync, [directory])) {
+        const dir = sessionReadSdk(context, 'stat', lstatSync, [directory]);
+        if (!sessionReadStatKind(dir, 'directory') || sessionReadStatKind(dir, 'symlink'))
             fail('holder_changed');
     }
 }
 /** Caller holds the shared FileSessionStore root mutation lock and actual target
  * execution lease. This low-level identity transaction does not issue grants. */
+function assertAliasWriterOpen(root, binding) {
+    createKnownDirectoryWriterFence(root, 'session-root').assertOpen();
+    createKnownDirectoryWriterFence(join(binding.holderRoot, SESSION_ALIAS_HOLDER_DIRECTORY), 'session-alias-holder').assertOpen();
+}
 export function registerSessionAliasLocked(root, input) {
-    const binding = captureSessionAlias(input), rows = readSessionAliases(root), existing = rows.find(row => row.aliasId === binding.aliasId);
+    const binding = captureSessionAlias(input);
+    assertAliasWriterOpen(root, binding);
+    const rows = readSessionAliases(root), existing = rows.find(row => row.aliasId === binding.aliasId);
     if (existing) {
         if (!isDeepStrictEqual(captureSessionAlias(existing), binding))
             fail('conflict');
@@ -181,7 +202,7 @@ export function registerSessionAliasLocked(root, input) {
     if (existsSync(path) && !isDeepStrictEqual(read(path, MARKER_LIMIT), marker(root, binding)))
         fail('marker_conflict');
     assertOrdinarySourceWriterRoute();
-    const directory = join(binding.holderRoot, '.canonical-session-aliases');
+    const directory = join(binding.holderRoot, SESSION_ALIAS_HOLDER_DIRECTORY);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     observeOrdinaryDirectoryWriter(directory, 'session-alias-holder');
     assertOrdinarySourceWriterRoute();
@@ -190,11 +211,13 @@ export function registerSessionAliasLocked(root, input) {
     return Object.freeze({ markerPath: path, binding: Object.freeze(binding) });
 }
 export function releaseSessionAliasLocked(root, input) {
-    const binding = captureSessionAlias(input), rows = readSessionAliases(root), existing = rows.find(row => row.aliasId === binding.aliasId);
+    const binding = captureSessionAlias(input);
+    assertAliasWriterOpen(root, binding);
+    const rows = readSessionAliases(root), existing = rows.find(row => row.aliasId === binding.aliasId);
     if (!existing || !isDeepStrictEqual(captureSessionAlias(existing), binding))
         fail('conflict');
     verifyHolder(binding);
-    const existingDirectory = join(binding.holderRoot, '.canonical-session-aliases');
+    const existingDirectory = join(binding.holderRoot, SESSION_ALIAS_HOLDER_DIRECTORY);
     if (existsSync(existingDirectory))
         observeOrdinaryDirectoryWriter(existingDirectory, 'session-alias-holder');
     assertOrdinarySourceWriterRoute();
@@ -217,7 +240,7 @@ export function releaseSessionAliasLocked(root, input) {
             fail('marker_conflict');
         unlinkSync(path);
     }
-    const markerDirectory = join(binding.holderRoot, '.canonical-session-aliases');
+    const markerDirectory = join(binding.holderRoot, SESSION_ALIAS_HOLDER_DIRECTORY);
     syncDirectoryTreeStrict(existsSync(markerDirectory) ? markerDirectory : binding.holderRoot);
     existing.state = 'released';
     write(root, rows);
@@ -229,21 +252,21 @@ export function assertNoSessionAliases(root, sessionId) {
 }
 /** Read-only route. Missing/retired/uncertain marker never falls back to an old
  * holder snapshot and never produces an execution lease or writable store. */
-export function readSessionAliasBinding(root, input) {
-    const rows = readSessionAliases(root), row = rows.find(item => item.holderRoot === input.holderRoot && item.holderId === input.holderId);
+export function readSessionAliasBinding(root, input, context) {
+    const rows = readSessionAliases(root, context), row = rows.find(item => item.holderRoot === input.holderRoot && item.holderId === input.holderId);
     if (!row) {
         // Ordinary task IDs and relative host roots retain their old contract. A
         // missing alias does not impose the stricter registration schema on them.
-        const path = join(input.holderRoot, '.canonical-session-aliases', createHash('sha256').update(input.holderId).digest('hex') + '.json');
-        if (existsSync(path))
+        const path = join(input.holderRoot, SESSION_ALIAS_HOLDER_DIRECTORY, createHash('sha256').update(input.holderId).digest('hex') + '.json');
+        if (sessionReadSdk(context, 'boolean', existsSync, [path]))
             fail('unregistered_marker');
         return null;
     }
     if (row.state !== 'active')
         fail('route_unavailable');
     const binding = captureSessionAlias(row);
-    verifyHolder(binding);
-    if (!existsSync(markerPath(binding)) || !isDeepStrictEqual(read(markerPath(binding), MARKER_LIMIT), marker(root, binding)))
+    verifyHolder(binding, context);
+    if (!sessionReadSdk(context, 'boolean', existsSync, [markerPath(binding)]) || !isDeepStrictEqual(read(markerPath(binding), MARKER_LIMIT, context), marker(root, binding)))
         fail('route_unavailable');
     return Object.freeze(binding);
 }

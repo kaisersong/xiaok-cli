@@ -1,6 +1,6 @@
 import { type CapacityProposal } from './shared-capacity-ledger.js';
 import type { SharedCapacityWriteContext } from './shared-capacity-command-dispatch.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type CapacityOwner } from './shared-capacity-ledger.js';
 import type { QuiescenceExpectation } from '../isolated-execution/physical-quiescence.js';
 import type { BlobReservationProposal } from './blob-budget.js';

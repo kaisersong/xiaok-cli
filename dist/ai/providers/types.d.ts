@@ -22,15 +22,25 @@ export interface ModelConfigEntry {
     model: string;
     label: string;
     capabilities?: string[];
+    /** Explicit generated output; input modalities or transport alone are insufficient. */
+    outputModalities?: Array<'text' | 'image' | 'audio'>;
+    purpose?: 'generation' | 'embedding' | 'decision';
     runtimeOptions?: ModelRuntimeOptions;
 }
 export interface ProviderModelVariant {
+    /** Release year of the model currently served by this wire (stable aliases included). */
+    releaseYear?: number;
     modelId: string;
     model: string;
     label: string;
     capabilities?: string[];
+    /** Explicit generated output; input modalities or transport alone are insufficient. */
+    outputModalities?: Array<'text' | 'image' | 'audio'>;
+    purpose?: 'generation' | 'embedding' | 'decision';
     runtimeOptions?: ModelRuntimeOptions;
     runtimeConstraints?: ModelRuntimeConstraints;
+    /** Endpoints that offer this variant in the built-in pickers. */
+    catalogBaseUrls?: readonly string[];
 }
 export interface ProviderProfile {
     id: FirstPartyProviderId;

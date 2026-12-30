@@ -1,4 +1,5 @@
 export declare const SESSION_ALIAS_RESERVED_BYTES: number;
+export declare const SESSION_ALIAS_HOLDER_DIRECTORY = ".canonical-session-aliases";
 export interface SessionAliasBinding {
     aliasId: string;
     holderRoot: string;
@@ -11,12 +12,10 @@ export interface SessionAliasRow extends SessionAliasBinding {
     state: 'active' | 'release_pending' | 'released';
 }
 export declare function captureSessionAlias(value: SessionAliasBinding): SessionAliasBinding;
-export declare function readSessionAliases(root: string): SessionAliasRow[];
+export declare function readSessionAliases(root: string, context?: object): SessionAliasRow[];
 /** Original index schema, shared with captured bytes without filesystem reads. */
 export declare function parseSessionAliasRows(value: unknown): SessionAliasRow[];
 export declare function reserveSessionAliasBytes(root: string, requested?: boolean): number;
-/** Caller holds the shared FileSessionStore root mutation lock and actual target
- * execution lease. This low-level identity transaction does not issue grants. */
 export declare function registerSessionAliasLocked(root: string, input: SessionAliasBinding): Readonly<{
     markerPath: string;
     binding: Readonly<SessionAliasBinding>;
@@ -28,4 +27,4 @@ export declare function assertNoSessionAliases(root: string, sessionId: string):
 export declare function readSessionAliasBinding(root: string, input: {
     holderRoot: string;
     holderId: string;
-}): SessionAliasBinding | null;
+}, context?: object): SessionAliasBinding | null;

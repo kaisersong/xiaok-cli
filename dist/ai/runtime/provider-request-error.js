@@ -1,4 +1,4 @@
-import { isAbortError } from './abort-utils.js';
+import { associateModelFailure, classifyModelFailure, readModelFailureField as data } from './model-failure.js';
 const KIMI_REQUEST_FAILED = 'KIMI_K3_PROVIDER_REQUEST_FAILED';
 const TRANSPORT_CODES = new Set([
     'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'ENETUNREACH', 'EHOSTUNREACH',
@@ -31,62 +31,46 @@ function statusKind(status) {
         : status === 408 ? 'timeout' : status === 429 ? 'rate_limit' : status >= 500 ? 'server' : 'request';
 }
 /** Extract only fixed-vocabulary diagnostics. Never retain the original error or its cause/body. */
-export function createKimiProviderRequestError(raw, retryable) {
-    const diagnostic = { code: KIMI_REQUEST_FAILED, retryable, failureKind: 'unknown' };
-    const seen = new Set();
-    let current = raw;
-    let aborted = false;
-    while (current && typeof current === 'object' && !seen.has(current) && seen.size < 16) {
-        seen.add(current);
-        const record = current;
-        const status = httpStatus(record.status);
-        if (status !== undefined && (diagnostic.status === undefined || permanentStatus(status))) {
-            diagnostic.status = status;
-            diagnostic.failureKind = statusKind(status);
-        }
-        diagnostic.transportCode ??= knownCode(record.code, TRANSPORT_CODES);
-        const body = record.error && typeof record.error === 'object' ? record.error : undefined;
-        diagnostic.providerCode ??= knownCode(record.code, PROVIDER_CODES) ?? knownCode(body?.code, PROVIDER_CODES);
-        if (isAbortError(current))
-            aborted = true;
-        else if (diagnostic.failureKind === 'unknown') {
-            if (record.name === 'TimeoutError' || record.name === 'APIConnectionTimeoutError')
-                diagnostic.failureKind = 'timeout';
-            else if (record.name === 'APIConnectionError')
-                diagnostic.failureKind = 'transport';
-        }
-        current = record.cause;
+export function createKimiProviderRequestError(raw, retryable, providerResponse = false) {
+    const failure = classifyModelFailure(raw, 'kimi');
+    if (providerResponse && failure.category === 'internal') {
+        failure.source = 'provider';
+        failure.category = 'unknown';
     }
-    if (aborted)
+    const kind = failure.status !== undefined ? statusKind(failure.status)
+        : failure.category === 'network' ? 'transport' : failure.category;
+    const diagnostic = {
+        code: KIMI_REQUEST_FAILED,
+        retryable: ['internal', 'unknown'].includes(failure.category) ? retryable : failure.retryable,
+        failureKind: FAILURE_KINDS.has(kind) ? kind : 'unknown',
+        status: failure.status,
+        transportCode: knownCode(failure.transportCode, TRANSPORT_CODES),
+        providerCode: knownCode(failure.providerCode, PROVIDER_CODES),
+    };
+    if (failure.category === 'aborted')
         diagnostic.failureKind = 'aborted';
-    if (diagnostic.failureKind === 'unknown' && diagnostic.transportCode)
-        diagnostic.failureKind = 'transport';
-    if (permanentStatus(diagnostic.status) || PERMANENT_PROVIDER_CODES.has(diagnostic.providerCode ?? '') || diagnostic.failureKind === 'aborted') {
-        diagnostic.retryable = false;
-    }
-    else if (diagnostic.status === 408 || diagnostic.status === 429 || (diagnostic.status ?? 0) >= 500
-        || diagnostic.transportCode || diagnostic.failureKind === 'timeout' || diagnostic.failureKind === 'transport') {
-        diagnostic.retryable = true;
-    }
-    return Object.assign(new Error(KIMI_REQUEST_FAILED), {
+    const error = Object.assign(new Error(KIMI_REQUEST_FAILED), {
         name: diagnostic.failureKind === 'aborted' ? 'AbortError' : 'KimiK3ProviderRequestError', ...diagnostic,
     });
+    associateModelFailure(error, { ...failure, retryable: diagnostic.retryable });
+    return error;
 }
 /** Revalidate fields at the diagnostic sink; never spread an arbitrary exception into logs/UI. */
 export function getKimiProviderRequestDiagnostic(error) {
     if (!error || typeof error !== 'object')
         return undefined;
-    const e = error;
-    if (e.code !== KIMI_REQUEST_FAILED)
+    if (data(error, 'code') !== KIMI_REQUEST_FAILED)
         return undefined;
-    const status = httpStatus(e.status);
+    const status = httpStatus(data(error, 'status'));
+    const kind = knownCode(data(error, 'failureKind'), FAILURE_KINDS) ?? 'unknown';
+    const providerCode = knownCode(data(error, 'providerCode'), PROVIDER_CODES);
     return {
         code: KIMI_REQUEST_FAILED,
-        retryable: e.retryable === true && !permanentStatus(status) && !PERMANENT_PROVIDER_CODES.has(String(e.providerCode)) && e.failureKind !== 'aborted',
+        retryable: data(error, 'retryable') === true && !permanentStatus(status) && !PERMANENT_PROVIDER_CODES.has(providerCode ?? '') && kind !== 'aborted',
         status,
-        failureKind: typeof e.failureKind === 'string' && FAILURE_KINDS.has(e.failureKind) ? e.failureKind : 'unknown',
-        transportCode: knownCode(e.transportCode, TRANSPORT_CODES),
-        providerCode: knownCode(e.providerCode, PROVIDER_CODES),
+        failureKind: kind,
+        transportCode: knownCode(data(error, 'transportCode'), TRANSPORT_CODES),
+        providerCode,
     };
 }
 export function formatKimiProviderRequestError(diagnostic) {

@@ -1,18 +1,410 @@
+import { ContinuityInputSource } from './continuity-input-source.js';
+import { createRoomTurnCustody, assertRoomTurnCustody } from '../verification/original-sdk-custody.js';
+import { readCurrentOriginalRootExecutionContext } from '../verification/original-root-execution-context.js';
+import { createIntrinsicSet, appendIntrinsic, aggregateIntrinsicErrors, settleIntrinsicOperations } from '../verification/intrinsic-async-collection.js';
+import { isOriginalChildPreparationTaskId, createTaskDefaultDispatchPreparationIssuer } from './default-dispatch-preparation.js';
+import { isModelTextRepetitionError } from '../../ai/runtime/model-text-repetition.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getCompoundFinalPublicationBinding } from '../sol-pi/compound-publication-producer.js';
 import { computeSessionHistoryDigest } from '../../ai/runtime/session-store/store.js';
-import { getTaskSnapshotWriteReceipt } from './snapshot-store.js';
+import { getTaskSnapshotWriteReceipt, readOriginalTaskStorePhysicalIO, readOriginalTaskStoreHostIdentityIO, readOriginalPreparationStoreBinding, readOriginalPreparationStoreIO } from './snapshot-store.js';
 import { mergeProtectedObservationClosures } from '../../ai/runtime/protected-observation-closure.js';
 import { createExecutionHealthMonitor, resolveExecutionIdleMs } from '../execution-health.js';
 import { randomUUID } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual, types as preparationHostTypes } from 'node:util';
 import { evaluateArtifactEvidenceGuard } from '../guards/artifact-evidence-guard.js';
 import { collectArtifactEvidence, buildCompletionEvidenceContext, evidenceForExpectation, shouldRequireArtifactEvidence, hasClarificationResult, isEmptyDelivery } from './delivery-pure.js';
 import { runDeliverableGate } from './deliverable-gate.js';
 import { HostDeliveryAttempt } from './delivery-attempt.js';
-import { DeliveryVerifier } from './delivery-verifier.js';
+import { DeliveryVerifier, verifyOriginalTaskHostDelivery } from './delivery-verifier.js';
+import { buildDeliveryFactsV1, encodeDeliveryFrame, DELIVERY_INPUT_LIMIT } from './delivery-facts.js';
 import { projectRuntimeEventsToDesktopEvents } from './event-projection.js';
 import { NeedsUserQuestionCorrelator } from './question-correlator.js';
+const preparationPopulationBirths = new WeakMap();
+/** Passive membership only. The returned data is neither a lease nor a Host,
+ * Native or execution permission; every use must recheck this original reader. */
+export function readOriginalTaskSourcePopulationPreparationBinding(population, host, source) {
+    const read = population && typeof population === 'object' ? preparationHostApply(preparationHostGet, preparationPopulationBirths, [population]) : undefined;
+    if (!read)
+        throw Error('DEFAULT_DISPATCH_PREPARATION_POPULATION_REQUIRED');
+    return read(host, source);
+}
+const PreparationWeakMap = WeakMap, preparationHostAssign = Object.assign;
+const preparationHostBirths = new PreparationWeakMap();
+const preparationHostApply = Reflect.apply, preparationHostGet = WeakMap.prototype.get, preparationHostSet = WeakMap.prototype.set, preparationHostFreeze = Object.freeze, preparationHostCreate = Object.create, preparationHostDefine = Object.defineProperty, preparationHostDescriptor = Object.getOwnPropertyDescriptor, preparationHostOwn = Object.hasOwn, preparationHostProxy = preparationHostTypes.isProxy;
+const hostIdentityHosts = new PreparationWeakMap();
+const hostPhysicalExecutions = new PreparationWeakMap();
+const hostPhysicalReceipts = new PreparationWeakMap();
+/** Original execution identity, preserved after effect-context withdrawal. */
+export function readOriginalTaskExecutionPhysicalReceipt(host, store, taskId, parentRef) {
+    const rows = preparationHostApply(preparationHostGet, hostPhysicalExecutions, [host]);
+    const row = rows?.get(taskId);
+    if (!row || row.store !== store || row.parentRef !== parentRef)
+        throw Error('TASK_HOST_ORIGINAL_PHYSICAL_RECEIPT_REQUIRED');
+    return row.receipt;
+}
+/** Component-only fact; Native still ANDs M/P and original root scope. */
+export function readOriginalTaskHostPhysicalFate(receipt, host, store, parentRef) {
+    const row = preparationHostApply(preparationHostGet, hostPhysicalReceipts, [receipt]);
+    if (!row || row.host !== host || row.store !== store || row.parentRef !== parentRef)
+        throw Error('TASK_HOST_ORIGINAL_PHYSICAL_RECEIPT_REQUIRED');
+    const assertKnown = () => { if (!row.finished || !row.storeCut || row.failure)
+        throw Error('TASK_HOST_PHYSICAL_UNCONFIRMED', { cause: row.failure?.error }); for (let i = 0; i < row.fates.length; i++)
+        row.fates[i].assertPhysicalKnown(); row.storeCut.assertKnown(); };
+    return preparationHostFreeze({ componentOnly: true, async waitKnown() { await row.completion; assertKnown(); }, assertKnown });
+}
+/** Passive Main continuity cut, never a Native or execution permission. */
+export function readOriginalTaskExecutionContinuityFate(host, store, taskId, sessionId, snapshot) {
+    const rows = preparationHostApply(preparationHostGet, hostPhysicalExecutions, [host]);
+    const row = rows?.get(taskId);
+    if (!row || row.store !== store || row.sessionId !== sessionId || !row.finalSnapshot)
+        throw Error('TASK_HOST_ORIGINAL_PHYSICAL_RECEIPT_REQUIRED');
+    const stock = createRoomTurnCustody();
+    stock.inventory(snapshot);
+    stock.assertPhysicalKnown();
+    if (!isDeepStrictEqual(row.finalSnapshot, snapshot))
+        throw Error('TASK_HOST_ORIGINAL_PHYSICAL_RECEIPT_REQUIRED');
+    return readOriginalTaskHostPhysicalFate(row.receipt, host, store, row.parentRef);
+}
+let originalContinuityCommitted;
+/** Data-only same-owner negative bookkeeping cut. Never a physical/execution grant. */
+export function readOriginalTaskCommittedContinuitySnapshot(host, store, taskId) { return originalContinuityCommitted(host, store, taskId); }
+const hostResourcePopulations = new PreparationWeakMap();
+const deliveryWorkerBirths = new PreparationWeakMap();
+/** Only original Population siblings sharing the exact Store can read this
+ * finite readonly producer. It never revives the withdrawn runner context. */
+export function readOptionalOriginalTaskHostDeliveryWorkerContext(ticket, host, store) {
+    const row = preparationHostApply(preparationHostGet, deliveryWorkerBirths, [ticket]);
+    if (!row)
+        return undefined;
+    const target = preparationHostApply(preparationHostGet, hostResourcePopulations, [host]);
+    if (!target || target.store !== store || row.store !== store || target.identity !== row.populationId)
+        throw Error('TASK_HOST_DELIVERY_WORKER_CONTEXT_REQUIRED');
+    row.context.assertLocal();
+    return row.context;
+}
+/** Membership precedes all fields. Optional relationship arguments are checked
+ * by the original verifier before the SDK consumes this ticket. */
+export function readOptionalOriginalTaskHostDeliveryWorkerRequest(ticket, verifier, snapshot, options) {
+    const row = preparationHostApply(preparationHostGet, deliveryWorkerBirths, [ticket]);
+    if (!row)
+        return undefined;
+    if (arguments.length > 1 && (row.verifier !== verifier || row.snapshot !== snapshot || row.options !== options))
+        throw Error('TASK_HOST_DELIVERY_WORKER_REQUEST_REQUIRED');
+    return row.request;
+}
+const taskRunnerResources = new PreparationWeakMap();
+const taskRunnerResourceScope = new AsyncLocalStorage();
+const managedRunnerInputs = new PreparationWeakMap();
+const managedGroupResources = new PreparationWeakMap();
+const managedGroupTurns = new PreparationWeakMap();
+const managedHostGroups = new PreparationWeakMap();
+const managedHostSources = new PreparationWeakMap();
+function managedGroup(value) {
+    const row = preparationHostApply(preparationHostGet, managedGroupResources, [value]);
+    if (!row)
+        throw Error('TASK_MANAGED_GROUP_REQUIRED');
+    return row;
+}
+function managedTurn(value) {
+    const row = preparationHostApply(preparationHostGet, managedGroupTurns, [value]);
+    if (!row)
+        throw Error('TASK_MANAGED_TURN_REQUIRED');
+    return row;
+}
+function assertManagedGroup(row) {
+    if (row.revoked)
+        throw Error('TASK_MANAGED_GROUP_CLOSED');
+    row.birth.groupCurrent();
+}
+export function issueOriginalManagedGroupResource(input, source) {
+    const birth = preparationHostApply(preparationHostGet, managedRunnerInputs, [input]);
+    if (!birth || birth.source !== source)
+        throw Error('TASK_MANAGED_ORIGINAL_INPUT_REQUIRED');
+    birth.current();
+    if (!birth.view)
+        return null;
+    const token = preparationHostFreeze(preparationHostCreate(null)), anchor = preparationHostFreeze(preparationHostCreate(null));
+    const row = { birth, anchor, revoked: false, controller: new AbortController(), turns: new Set(), fates: [], unreturned: [] };
+    const view = preparationHostFreeze({ kind: 'original_task_runner_resource_context_v1', taskId: birth.view.taskId, sessionId: birth.view.sessionId, executionClass: 'nested_subagent', populationId: birth.view.populationId, ...(birth.view.parentRef ? { parentRef: birth.view.parentRef } : {}), assertLocal() { assertManagedGroup(row); }, assertCurrent() { assertManagedGroup(row); } });
+    preparationHostApply(preparationHostSet, taskRunnerResources, [anchor, { host: birth.host, store: birth.store, view, fates: row.fates }]);
+    preparationHostApply(preparationHostSet, managedGroupResources, [token, row]);
+    let rows = preparationHostApply(preparationHostGet, managedHostGroups, [birth.host]);
+    if (!rows) {
+        rows = new Set();
+        preparationHostApply(preparationHostSet, managedHostGroups, [birth.host, rows]);
+    }
+    rows.add(row);
+    return token;
+}
+/** Ordinary isolated Service callers have no original Host context and acquire
+ * no resource/Native authority. An entered original context cannot downgrade. */
+export function issueOptionalOriginalManagedGroupResource(input, source) {
+    if (!taskRunnerResourceScope.getStore() && !preparationHostApply(preparationHostGet, managedRunnerInputs, [input]))
+        return null;
+    return issueOriginalManagedGroupResource(input, source);
+}
+export function prepareOriginalManagedGroupTurn(group) {
+    const owner = managedGroup(group);
+    assertManagedGroup(owner);
+    const token = preparationHostFreeze(preparationHostCreate(null)), context = preparationHostFreeze(preparationHostCreate(null));
+    let resolve, reject;
+    const completion = new Promise((yes, no) => { resolve = yes; reject = no; });
+    void completion.catch(() => { });
+    const row = { group: owner, token, context, controller: new AbortController(), fates: [], settlementFates: [], phase: 'reserved', active: 0, completion, resolve, reject };
+    const parent = preparationHostApply(preparationHostGet, taskRunnerResources, [owner.anchor]);
+    const local = () => { if (!row.active || row.phase === 'known' || row.phase === 'unknown')
+        throw Error('TASK_RUNNER_RESOURCE_CONTEXT_CLOSED'); };
+    const view = preparationHostFreeze({ kind: 'original_task_runner_resource_context_v1', taskId: parent.view.taskId, sessionId: parent.view.sessionId, executionClass: 'nested_subagent', populationId: parent.view.populationId, parentContext: owner.anchor, assertLocal: local, assertCurrent() { local(); assertManagedGroup(owner); row.controller.signal.throwIfAborted(); } });
+    preparationHostApply(preparationHostSet, taskRunnerResources, [context, { host: owner.birth.host, store: owner.birth.store, view, fates: row.fates }]);
+    preparationHostApply(preparationHostSet, managedGroupTurns, [token, row]);
+    owner.turns.add(row);
+    return token;
+}
+export function readOriginalManagedGroupTurnSignal(turn) { return managedTurn(turn).controller.signal; }
+export function retainOriginalManagedGroupTurnTail(turn, raw) {
+    const row = managedTurn(turn), stock = createRoomTurnCustody();
+    row.settlementFates.push(stock);
+    stock.inventory(raw);
+}
+export function failOriginalManagedGroupTurn(turn, error) {
+    const row = managedTurn(turn);
+    retainOriginalManagedGroupTurnTail(turn, error);
+    if (!row.failure)
+        row.failure = { error };
+    row.phase = 'unknown';
+    row.reject(row.failure.error);
+    row.group.revoked = true;
+    row.group.controller.abort(row.failure.error);
+    for (const sibling of row.group.turns)
+        cancelOriginalManagedGroupTurn(sibling.token, row.failure.error);
+}
+export function retainOriginalManagedGroupUnreturned(group, raw) {
+    const row = managedGroup(group);
+    row.unreturned.push({ raw });
+}
+export function retainOriginalManagedGroupCustody(group, stock) {
+    // The original custody implementation checks its own member before use. This
+    // only adds a negative obligation; it cannot mint a turn or clear one.
+    const row = managedGroup(group);
+    assertRoomTurnCustody(stock);
+    stock.assertPhysicalKnown();
+    row.fates.push(stock);
+}
+async function enterManagedTurn(row, work, construction) {
+    assertManagedGroup(row.group);
+    row.controller.signal.throwIfAborted();
+    if (construction ? row.phase !== 'reserved' : row.phase !== 'reserved' && row.phase !== 'ready')
+        throw Error('TASK_MANAGED_TURN_SPENT');
+    row.phase = construction ? 'constructing' : 'running';
+    row.active++;
+    const stock = createRoomTurnCustody();
+    row.fates.push(stock);
+    try {
+        return await taskRunnerResourceScope.run(row.context, () => invokeTaskPhysicalSdk(stock, work, undefined, [], row.fates));
+    }
+    finally {
+        row.active--;
+        if (construction && row.phase === 'constructing')
+            row.phase = 'ready';
+        // Revoke can win inside the constructor SDK. Join its real obligations once
+        // the entered body has returned; never classify it as never-born.
+        if (construction && row.phase === 'ready' && (row.group.revoked || row.controller.signal.aborted))
+            void finishOriginalManagedGroupTurn(row.token).catch(() => { });
+    }
+}
+export function runOriginalManagedGroupConstruction(turn, work) { return enterManagedTurn(managedTurn(turn), work, true); }
+export function runOriginalManagedGroupTurn(turn, work) { return enterManagedTurn(managedTurn(turn), work, false); }
+/** Only a never-entered reservation can be cancelled without physical IO. */
+export function cancelOriginalManagedGroupTurn(turn, reason) {
+    const row = managedTurn(turn);
+    row.controller.abort(reason);
+    if (row.phase === 'reserved') {
+        row.phase = 'known';
+        row.resolve();
+    }
+    else if (row.phase === 'ready' && !row.active)
+        void finishOriginalManagedGroupTurn(row.token).catch(() => { });
+}
+export function finishOriginalManagedGroupTurn(turn) {
+    const row = managedTurn(turn);
+    if (row.failure)
+        return Promise.reject(row.failure.error);
+    if (row.closing)
+        return row.closing;
+    row.closing = Promise.resolve().then(async () => {
+        if (row.phase === 'known')
+            return;
+        if (row.phase === 'unknown')
+            return row.completion;
+        if (row.active)
+            throw Error('TASK_MANAGED_TURN_ACTIVE');
+        row.phase = 'settling';
+        await joinTaskPhysicalFates([...row.fates, ...row.settlementFates]);
+        // A negative observer may have failed while the original SDK tails joined.
+        // It owns the first failure permanently; join success is not a fresh grant.
+        if (row.failure)
+            return row.completion;
+        row.phase = 'known';
+        row.resolve();
+    }).catch(error => {
+        const first = row.failure;
+        if (!first)
+            row.failure = { error };
+        row.phase = 'unknown';
+        row.reject(row.failure.error);
+        if (first && first.error !== error)
+            throw new AggregateError([first.error, error], 'TASK_MANAGED_SETTLEMENT_UNCONFIRMED', { cause: first.error });
+        throw row.failure.error;
+    });
+    void row.closing.catch(() => { });
+    return row.closing;
+}
+export function revokeOriginalManagedGroupResource(group, reason) {
+    const row = managedGroup(group);
+    if (row.revoked)
+        return;
+    row.revoked = true;
+    row.controller.abort(reason);
+    for (const turn of row.turns)
+        cancelOriginalManagedGroupTurn(turn.token, reason);
+}
+function revokeManagedHostGroups(host, reason) {
+    const groups = preparationHostApply(preparationHostGet, managedHostGroups, [host]);
+    if (groups)
+        for (const group of groups) {
+            if (!group.revoked) {
+                group.revoked = true;
+                group.controller.abort(reason);
+            }
+            for (const turn of group.turns)
+                cancelOriginalManagedGroupTurn(turn.token, reason);
+        }
+}
+async function drainManagedHostGroups(host) {
+    const groups = preparationHostApply(preparationHostGet, managedHostGroups, [host]);
+    if (!groups)
+        return [];
+    const results = await Promise.allSettled([...groups].flatMap(row => [...row.turns].map(turn => turn.completion).concat([joinTaskPhysicalFates(row.fates)])));
+    return [...results.flatMap(result => result.status === 'rejected' ? [result.reason] : []), ...[...groups].flatMap(row => [...row.turns].flatMap(turn => turn.failure ? [turn.failure.error] : [])), ...[...groups].flatMap(row => row.unreturned.map(entry => Error('TASK_MANAGED_FACTORY_UNRETURNED', { cause: entry.raw })))];
+}
+/** Only original Population hosts sharing this exact Store can share the
+ * resource domain. A new public Host around the same Store has no membership. */
+export function readOriginalTaskRunnerResourceContext(context, host, store) {
+    const row = preparationHostApply(preparationHostGet, taskRunnerResources, [context]);
+    const target = preparationHostApply(preparationHostGet, hostResourcePopulations, [host]);
+    if (!row || !target || row.store !== store || target.store !== store || target.identity !== row.view.populationId)
+        throw Error('TASK_RUNNER_ORIGINAL_RESOURCE_CONTEXT_REQUIRED');
+    row.view.assertLocal();
+    return row.view;
+}
+/** Exact original runner Host, for producers whose service/session belongs to
+ * one Host. This does not widen the existing Population-sharing reader. */
+export function readOriginalTaskRunnerResourceContextForHost(context, host, store) {
+    const row = preparationHostApply(preparationHostGet, taskRunnerResources, [context]);
+    if (!row || row.host !== host || row.store !== store)
+        throw Error('TASK_RUNNER_ORIGINAL_HOST_CONTEXT_REQUIRED');
+    return readOriginalTaskRunnerResourceContext(context, host, store);
+}
+/** Fixed propagation from the original Host runner invocation, not an ALS
+ * setter or a caller supplied execution-class string. */
+export function readCurrentOriginalTaskRunnerResourceContext() {
+    const context = taskRunnerResourceScope.getStore();
+    if (!context)
+        return null;
+    const row = preparationHostApply(preparationHostGet, taskRunnerResources, [context]);
+    if (!row)
+        throw Error('TASK_RUNNER_ORIGINAL_RESOURCE_CONTEXT_REQUIRED');
+    row.view.assertLocal();
+    return context;
+}
+async function joinTaskPhysicalFates(fates) {
+    const errors = [];
+    let offset = 0;
+    while (offset < fates.length) {
+        const batch = fates.slice(offset);
+        offset = fates.length;
+        const results = await Promise.allSettled(batch.map(fate => fate.waitPhysicalKnown()));
+        for (const result of results)
+            if (result.status === 'rejected')
+                errors.push(result.reason);
+    }
+    if (errors.length)
+        throw new AggregateError(errors, 'TASK_HOST_PHYSICAL_UNCONFIRMED', { cause: errors[0] });
+}
+async function invokeTaskPhysicalSdk(custody, fn, receiver, args, fates = [custody]) {
+    let value, failure;
+    try {
+        value = await custody.sdk(fn, receiver, args);
+    }
+    catch (error) {
+        failure = { error };
+    }
+    try {
+        await joinTaskPhysicalFates(fates);
+    }
+    catch (error) {
+        if (failure)
+            throw new AggregateError([failure.error, error], 'TASK_HOST_PHYSICAL_UNCONFIRMED', { cause: failure.error });
+        throw error;
+    }
+    if (failure)
+        throw failure.error;
+    return value;
+}
+async function withTaskResourceChild(executionClass, work) {
+    const parent = taskRunnerResourceScope.getStore();
+    if (!parent)
+        return work();
+    const birth = preparationHostApply(preparationHostGet, taskRunnerResources, [parent]);
+    if (!birth)
+        throw Error('TASK_RUNNER_ORIGINAL_RESOURCE_CONTEXT_REQUIRED');
+    birth.view.assertCurrent();
+    let active = true;
+    const local = () => { if (!active)
+        throw Error('TASK_RUNNER_RESOURCE_CONTEXT_CLOSED'); birth.view.assertLocal(); };
+    const context = preparationHostFreeze(preparationHostCreate(null)), view = preparationHostFreeze({ kind: 'original_task_runner_resource_context_v1', taskId: birth.view.taskId, sessionId: birth.view.sessionId, executionClass, populationId: birth.view.populationId, parentContext: parent, assertLocal: local, assertCurrent() { local(); birth.view.assertCurrent(); local(); } });
+    preparationHostApply(preparationHostSet, taskRunnerResources, [context, { host: birth.host, store: birth.store, view, fates: birth.fates }]);
+    const custody = createRoomTurnCustody();
+    birth.fates.push(custody);
+    try {
+        return await taskRunnerResourceScope.run(context, () => invokeTaskPhysicalSdk(custody, work, undefined, []));
+    }
+    finally {
+        active = false;
+    }
+}
+/** Classification inherits original Host/Store/parent permission and priority.
+ * These fixed wrappers issue neither N, M nor P and never widen tool rights. */
+export function withOriginalNestedSubagentResource(work) { return withTaskResourceChild('nested_subagent', work); }
+export function withOriginalMaterialTurnResource(work) { return withTaskResourceChild('material_turn', work); }
+export function withOriginalCanvasTurnResource(work) { return withTaskResourceChild('canvas_turn', work); }
+export function withOriginalSnapshotPrepResource(work) { return withTaskResourceChild('snapshot_prep', work); }
+export function withOriginalToolWorkerResource(work) { return withTaskResourceChild('tool_worker', work); }
+/** Fixed original Host AND Store membership. Returned UUID is data only. */
+export function readOriginalTaskHostIdentityIO(host, store) {
+    const entry = host && typeof host === 'object' ? preparationHostApply(preparationHostGet, hostIdentityHosts, [host]) : undefined;
+    if (!entry || entry.store !== store)
+        throw Error('TASK_HOST_IDENTITY_HOST_REQUIRED');
+    return entry.io;
+}
+/** Exact original identity, not a Native/source/IO or execution capability. */
+export function readOriginalTaskHostPreparationBinding(host, source) {
+    const entry = host && typeof host === 'object' ? preparationHostApply(preparationHostGet, preparationHostBirths, [host]) : undefined;
+    if (!entry || entry.source !== source)
+        throw Error('DEFAULT_DISPATCH_PREPARATION_HOST_REQUIRED');
+    entry.assertLocal();
+    return entry.view;
+}
+/** Fixed original IO, not NativeMain or a caller-supplied operation table. */
+export function readOriginalTaskHostPreparationIO(host, source) {
+    const entry = host && typeof host === 'object' ? preparationHostApply(preparationHostGet, preparationHostBirths, [host]) : undefined;
+    if (!entry || entry.source !== source)
+        throw Error('DEFAULT_DISPATCH_PREPARATION_HOST_REQUIRED');
+    entry.assertLocal();
+    return entry.io;
+}
 import { buildTaskUnderstanding } from './task-understanding.js';
 const finalPublicationReceipts = new WeakMap();
 export function getTaskHostCompoundFinalPublicationReceipt(receipt) {
@@ -20,6 +412,15 @@ export function getTaskHostCompoundFinalPublicationReceipt(receipt) {
     if (!facts)
         throw Error('task_host_final_publication_receipt');
     return facts;
+}
+const preparedSourceReceipts = new WeakMap();
+/** Main-only preparation evidence; the renderer TaskSnapshot omits permissions. */
+export function getTaskPreparedSourceReceipt(receipt) {
+    const entry = preparedSourceReceipts.get(receipt);
+    if (!entry)
+        throw Error('task_prepared_source_receipt_invalid');
+    entry.assertCurrent();
+    return Object.freeze(structuredClone(entry.fact));
 }
 function captureTaskSource(snapshot) {
     return { taskId: snapshot.taskId, ...(snapshot.multiAgentPreparation ? { marker: { ...snapshot.multiAgentPreparation } } : {}) };
@@ -97,7 +498,7 @@ export function buildHistoryFromTaskSnapshots(snapshots, options = {}) {
     }
     const pairs = sorted.slice(overTaskBudget).map((snapshot) => ({
         taskId: snapshot.taskId,
-        user: { role: 'user', content: truncateContextText(snapshot.prompt, maxUserChars) },
+        user: { role: 'user', content: truncateContextText([snapshot.prompt, ...snapshot.events.flatMap(event => event.type === 'question_resolved' && event.answerText ? [`User answer: ${event.answerText}`] : [])].join('\n'), maxUserChars) },
         assistant: { role: 'assistant', content: truncateContextText(formatAssistantContext(snapshot), maxAssistantChars) },
     }));
     let totalChars = countHistoryChars(pairs);
@@ -112,35 +513,149 @@ export function buildHistoryFromTaskSnapshots(snapshots, options = {}) {
         skipped,
     };
 }
+// Node 22 exposes ALS stores as own Promise symbols. Carry only an opaque
+// original token; Host/queue/lifecycle state remains in private membership.
+// No SDK scanner exception or caller-provided metadata is introduced.
 const taskSourceInvocation = new AsyncLocalStorage();
+const taskSourceInvocationRows = new PreparationWeakMap();
+function currentTaskSourceInvocation() {
+    const token = taskSourceInvocation.getStore();
+    return token ? preparationHostApply(preparationHostGet, taskSourceInvocationRows, [token]) : undefined;
+}
+const nativePersistedEventFacts = new WeakMap();
+// Only fields consumed by closed native audit are attested. This receipt is
+// never evidence for artifact publication, final text or a new execution.
+function nativePersistedAudit(input) {
+    const { taskId, sessionId, status, usage, context, executionScope, createdAt, updatedAt } = input.snapshot;
+    return { taskId, sessionId, status, usage, threadId: context?.threadId, executionScope, createdAt, updatedAt, event: input.event };
+}
 const taskSourceParticipants = new WeakMap();
 const taskSourcePopulationClosers = new WeakMap();
-async function finishTaskSourcePopulation(store, participants) {
-    const results = await Promise.allSettled(participants.map(participant => participant.drain()));
-    const errors = [];
-    for (const result of results) {
-        if (result.status === 'fulfilled')
-            errors.push(...result.value);
+async function finishTaskSourcePopulation(store, participants, initialErrors = [], storeIO) {
+    // Every original participant is invoked independently. A synchronous failure
+    // cannot skip a sibling's accepted SDK tail or the actual shared Store queue.
+    const results = await settleIntrinsicOperations(participants, participant => participant.drain()), errors = [];
+    for (let i = 0; i < initialErrors.length; i++)
+        appendIntrinsic(errors, initialErrors[i]);
+    for (let i = 0; i < results.length; i++) {
+        const result = results[i];
+        if (result.status === 'rejected')
+            appendIntrinsic(errors, result.reason);
+        else if (!Array.isArray(result.value) || preparationHostProxy(result.value))
+            appendIntrinsic(errors, Error('task_source_drain_result_unconfirmed'));
         else
-            errors.push(result.reason);
+            for (let j = 0; j < result.value.length; j++)
+                appendIntrinsic(errors, result.value[j]);
     }
     try {
-        await store.closeAndDrain();
+        await (storeIO ? storeIO.drain() : store.closeAndDrain());
     }
     catch (error) {
-        errors.push(error);
+        appendIntrinsic(errors, error);
     }
-    if (errors.length)
-        throw new AggregateError(errors, 'task_source_close_unconfirmed');
+    if (errors.length) {
+        const failure = aggregateIntrinsicErrors(errors, 'task_source_close_unconfirmed');
+        preparationHostDefine(failure, 'cause', { __proto__: null, value: errors[0] });
+        throw failure;
+    }
 }
 /** Main-owned factory: membership is the actual constructed Host, never a ready report. */
 export function createTaskSourceWriterPopulation(store) {
-    const participants = new Set();
+    const participants = createIntrinsicSet();
     const retirements = new WeakMap();
+    const preparationIdentity = preparationHostFreeze(preparationHostCreate(null));
+    const preparationViews = new PreparationWeakMap();
     let closing;
+    let sourceClosed = false;
+    let sourceStoreIO;
     let unconfirmed = false;
+    const populationFailures = [];
+    let stopped = false;
+    let shutdownDrain;
+    let shutdownReceipt;
+    const stopAccepting = (reason = 'app_shutdown') => {
+        stopped = true;
+        const original = participants.snapshot(), errors = [];
+        for (let i = 0; i < original.length; i++) {
+            const participant = original[i];
+            try {
+                participant.stopAccepting(reason);
+            }
+            catch (error) {
+                appendIntrinsic(errors, error);
+            }
+            try {
+                participant.seal();
+            }
+            catch (error) {
+                appendIntrinsic(errors, error);
+            }
+        }
+        if (errors.length === 1)
+            throw errors[0];
+        if (errors.length)
+            throw aggregateIntrinsicErrors(errors, 'task_source_population_stop_failed');
+    };
+    const drainShutdown = () => {
+        if (shutdownDrain)
+            return shutdownDrain;
+        let finish;
+        shutdownDrain = new Promise(resolve => finish = resolve);
+        try {
+            stopAccepting();
+        }
+        catch (error) {
+            unconfirmed = true;
+            appendIntrinsic(populationFailures, error);
+        }
+        void settleIntrinsicOperations(participants.snapshot(), participant => participant.drain()).then(async (results) => {
+            if (closing) {
+                try {
+                    await closing;
+                }
+                catch {
+                    finish(false);
+                    return;
+                }
+            }
+            let failed = unconfirmed || (!!closing && !sourceClosed);
+            for (let i = 0; i < results.length; i++) {
+                const result = results[i];
+                if (result.status === 'rejected') {
+                    failed = true;
+                    appendIntrinsic(populationFailures, result.reason);
+                }
+                else if (!Array.isArray(result.value) || preparationHostProxy(result.value)) {
+                    failed = true;
+                    appendIntrinsic(populationFailures, Error('task_source_drain_result_unconfirmed'));
+                }
+                else
+                    for (let j = 0; j < result.value.length; j++) {
+                        failed = true;
+                        appendIntrinsic(populationFailures, result.value[j]);
+                    }
+            }
+            if (failed) {
+                unconfirmed = true;
+                finish(false);
+                return;
+            }
+            shutdownReceipt = Object.freeze({});
+            finish(true);
+        }, error => { unconfirmed = true; appendIntrinsic(populationFailures, error); finish(false); });
+        return shutdownDrain;
+    };
+    const verifyNativeEvent = (input, receipt) => {
+        const fact = nativePersistedEventFacts.get(input);
+        if (!fact || !fact.active || !participants.has(taskSourceParticipants.get(fact.host))
+            || receipt !== undefined && receipt !== fact.receipt
+            || input.taskId !== fact.taskId || input.eventIndex !== fact.eventIndex || input.event !== fact.event
+            || input.snapshot !== fact.snapshot || !isDeepStrictEqual(nativePersistedAudit(input), fact.audit))
+            throw Error('task_persisted_event_unverified');
+        return fact;
+    };
     const assertAccepting = () => {
-        if (closing)
+        if (closing || stopped)
             throw Error('task_source_population_closing');
         if (unconfirmed)
             throw Error('task_source_population_unconfirmed');
@@ -151,14 +666,50 @@ export function createTaskSourceWriterPopulation(store) {
         let resolve, reject;
         closing = new Promise((yes, no) => { resolve = yes; reject = no; });
         // Publish the one close Promise before synchronously sealing the population.
-        const original = [...participants];
-        for (const participant of original)
-            participant.seal();
-        void finishTaskSourcePopulation(store, original).then(resolve, reject);
+        const original = participants.snapshot();
+        const errors = [];
+        for (let i = 0; i < populationFailures.length; i++)
+            appendIntrinsic(errors, populationFailures[i]);
+        for (let i = 0; i < original.length; i++)
+            try {
+                original[i].seal();
+            }
+            catch (error) {
+                appendIntrinsic(errors, error);
+            }
+        void finishTaskSourcePopulation(store, original, errors, sourceStoreIO).then(() => { sourceClosed = true; resolve(); }, reject);
         return closing;
     };
-    return Object.freeze({
+    const population = Object.freeze({
         assertAccepting,
+        stopAccepting,
+        abortAllActive(reason = 'app_shutdown') { const rows = participants.snapshot(); for (let i = 0; i < rows.length; i++)
+            rows[i].abortAllActive(reason); },
+        drainWithin(deadlineMs) {
+            if (!Number.isFinite(deadlineMs) || deadlineMs <= 0)
+                return Promise.resolve(false);
+            return new Promise(resolve => {
+                const timer = setTimeout(() => resolve(false), deadlineMs);
+                void drainShutdown().then(result => { clearTimeout(timer); resolve(result); }, () => { clearTimeout(timer); resolve(false); });
+            });
+        },
+        drainShutdown,
+        getShutdownDrainedReceipt() { return shutdownReceipt; },
+        assertShutdownDrainedReceipt(receipt) {
+            if (!shutdownReceipt || receipt !== shutdownReceipt)
+                throw Error('task_source_shutdown_receipt_invalid');
+        },
+        async closeAfterShutdown(receipt) {
+            if (!shutdownReceipt || receipt !== shutdownReceipt)
+                throw Error('task_source_shutdown_receipt_invalid');
+            await close();
+        },
+        getNativePersistedEventReceipt(input) { return verifyNativeEvent(input).receipt; },
+        assertNativePersistedEvent(input, receipt) {
+            if (!receipt)
+                throw Error('task_persisted_event_unverified');
+            verifyNativeEvent(input, receipt);
+        },
         // Diagnostic count only; it is never a migration or physical-drain grant.
         get retainedHostCount() { return participants.size; },
         retireHost(host) {
@@ -172,12 +723,31 @@ export function createTaskSourceWriterPopulation(store) {
             const retiring = new Promise((yes, no) => { resolve = yes; reject = no; });
             retirements.set(host, retiring);
             taskSourcePopulationClosers.set(host, () => retiring);
-            participant.seal();
-            void participant.drain().then(errors => {
-                if (errors.length)
-                    throw new AggregateError(errors, 'task_source_close_unconfirmed');
+            const errors = [];
+            try {
+                participant.seal();
+            }
+            catch (error) {
+                unconfirmed = true;
+                appendIntrinsic(errors, error);
+                appendIntrinsic(populationFailures, error);
+            }
+            void settleIntrinsicOperations([participant], original => original.drain()).then(results => {
+                const result = results[0];
+                if (result.status === 'rejected')
+                    appendIntrinsic(errors, result.reason);
+                else if (!Array.isArray(result.value) || preparationHostProxy(result.value))
+                    appendIntrinsic(errors, Error('task_source_drain_result_unconfirmed'));
+                else
+                    for (let i = 0; i < result.value.length; i++)
+                        appendIntrinsic(errors, result.value[i]);
+                if (errors.length) {
+                    const failure = aggregateIntrinsicErrors(errors, 'task_source_close_unconfirmed');
+                    preparationHostDefine(failure, 'cause', { __proto__: null, value: errors[0] });
+                    throw failure;
+                }
                 participants.delete(participant);
-            }).then(resolve, error => { unconfirmed = true; reject(error); });
+            }).then(resolve, error => { unconfirmed = true; appendIntrinsic(populationFailures, error); reject(error); });
             return retiring;
         },
         createHost(options) {
@@ -185,25 +755,58 @@ export function createTaskSourceWriterPopulation(store) {
             const host = new InProcessTaskRuntimeHost({ ...options, snapshotStore: store });
             assertAccepting();
             const participant = taskSourceParticipants.get(host);
+            preparationHostApply(preparationHostSet, hostResourcePopulations, [host, { store, identity: preparationIdentity, current: assertAccepting }]);
+            if (preparationHostApply(preparationHostGet, preparationHostBirths, [host])) {
+                const binding = readOriginalPreparationStoreBinding(store);
+                sourceStoreIO = readOriginalPreparationStoreIO(store, binding.identity);
+            }
             participants.add(participant);
             taskSourcePopulationClosers.set(host, close);
             return host;
         },
         close,
     });
+    preparationHostApply(preparationHostSet, preparationPopulationBirths, [population, (host, source) => {
+            assertAccepting();
+            const participant = host && typeof host === 'object' ? preparationHostApply(preparationHostGet, taskSourceParticipants, [host]) : undefined;
+            if (!participant || !participants.has(participant) || preparationHostApply(preparationHostGet, taskSourcePopulationClosers, [host]) !== close || preparationHostApply(preparationHostGet, retirements, [host]))
+                throw Error('DEFAULT_DISPATCH_PREPARATION_POPULATION_MEMBER_REQUIRED');
+            const binding = readOriginalTaskHostPreparationBinding(host, source), originalStore = readOriginalPreparationStoreBinding(store);
+            if (binding.store !== store || binding.storeIdentity !== originalStore.identity)
+                throw Error('DEFAULT_DISPATCH_PREPARATION_POPULATION_STORE_REQUIRED');
+            // A cached view never bypasses the current membership and Host checks.
+            let view = preparationHostApply(preparationHostGet, preparationViews, [host]);
+            if (!view) {
+                view = preparationHostFreeze(preparationHostAssign(preparationHostCreate(null), { identity: preparationIdentity, hostIdentity: binding.identity, store, storeIdentity: binding.storeIdentity }));
+                preparationHostApply(preparationHostSet, preparationViews, [host, view]);
+            }
+            return view;
+        }]);
+    return population;
 }
 export class InProcessTaskRuntimeHost {
     options;
-    sourceClosing = false;
-    sourceTailClosed = false;
-    sourceClosePromise;
-    sourceDrainPromise;
-    sourceOperations = new Set();
-    sourceInvocations = new Set();
-    sourceClosingInvocations = new Set();
-    sourceCloseFailures = [];
-    sourceClosingExecutions = new Map();
+    #defaultDispatchStoreIO;
+    // Legacy diagnostic reads remain data; Source state is never writable here.
+    get sourceClosing() { return this.#sourceClosing; }
+    get sourceTailClosed() { return this.#sourceTailClosed; }
+    sealSourceIngress() { this.#sealSourceIngress(); }
+    drainSourceParticipant() { return this.#drainSourceParticipant(); }
+    #defaultDispatchPreparationClock;
+    #defaultDispatchPreparationIssuer;
+    #sourceClosing = false;
+    #sourceTailClosed = false;
+    #sourceClosePromise;
+    #sourceDrainPromise;
+    #sourceOperations = new Set();
+    #sourceInvocations = new Set();
+    #physicalExecutions = new Map();
+    #physicalConsumerFates = new Map();
+    #sourceClosingInvocations = new Set();
+    #sourceCloseFailures = [];
+    #sourceClosingExecutions = new Map();
     questions = new NeedsUserQuestionCorrelator();
+    liveQuestionAnswers = new Map();
     subscribers = new Map();
     mutationChains = new Map();
     cancellingTaskIds = new Set();
@@ -213,19 +816,24 @@ export class InProcessTaskRuntimeHost {
     taskHistories = new Map();
     activeExecutions = new Map();
     executionPromises = new Map();
+    pendingExecutionAborts = new Map();
     staleRecoveryWrites = new Set();
     taskWatchdogs = new Map();
     taskOrdinal = 0;
     permissionModes = new Map();
+    preparedSources = new Map();
     maxToolLoopIterations = new Map();
     pendingAssistantDeltas = new Map();
     runtimeEventErrors = new Map();
     persistedEventDispatchChains = new Map();
     pendingTerminalPersistedEvents = new Map();
-    stoppedAcceptingReason = null;
+    #stoppedAcceptingReason = null;
     identityReservations = new WeakSet();
+    #continuityInput;
+    #continuityPreparing = new Set();
     admissionPromises = new Map();
     deliveryVerifier = new DeliveryVerifier();
+    #originalDeliveryVerifier = this.deliveryVerifier;
     /** Failure fallback only. Successful delivery always rereads and verifies. */
     lastCommittedSnapshots = new Map();
     multiAgentRecovery;
@@ -233,18 +841,37 @@ export class InProcessTaskRuntimeHost {
     taskIdleTimeoutMs;
     constructor(options) {
         this.options = options;
+        if (!options || typeof options !== 'object' || preparationHostProxy(options))
+            throw Error('DEFAULT_DISPATCH_PREPARATION_SOURCE_REQUIRED');
+        this.#continuityStore = options.snapshotStore;
+        const dispatchSource = preparationHostDescriptor(options, 'defaultDispatchPreparationSource');
+        if (dispatchSource && !preparationHostOwn(dispatchSource, 'value'))
+            throw Error('DEFAULT_DISPATCH_PREPARATION_SOURCE_REQUIRED');
+        let preparationStore;
+        if (dispatchSource?.value) {
+            const store = preparationHostDescriptor(options, 'snapshotStore');
+            if (!store || !preparationHostOwn(store, 'value'))
+                throw Error('DEFAULT_DISPATCH_PREPARATION_STORE_REQUIRED');
+            preparationStore = readOriginalPreparationStoreBinding(store.value);
+            const clock = preparationHostDescriptor(options, 'now');
+            if (clock && !preparationHostOwn(clock, 'value'))
+                throw Error('DEFAULT_DISPATCH_PREPARATION_SOURCE_REQUIRED');
+            this.#defaultDispatchPreparationClock = preparationHostFreeze({ now: clock?.value ?? Date.now, receiver: options });
+            this.#defaultDispatchPreparationIssuer = createTaskDefaultDispatchPreparationIssuer(preparationStore.store, dispatchSource.value, work => taskSourceInvocation.exit(work));
+        }
         // External callbacks may create detached async work. Only Host's own
         // continuation inherits its private accepted ingress, never these callers.
         const isolated = { ...options };
         for (const key of ['runner', 'completionGate', 'now', 'createTaskId', 'createSessionId', 'onPersistedEvent',
             'acquireExecutionToken', 'getExecutionPolicy', 'authorizePreparation', 'assertTaskAdmission',
-            'decideCancellation', 'onDeliveryReport', 'authorizeDeliveryRecovery']) {
+            'decideCancellation', 'onDeliveryReport', 'authorizeDeliveryRecovery', 'onPreparedSnapshot', 'onWorkReleased', 'resolveOwnedHistory', 'assertHistoryRead', 'onHistoryLoaded']) {
             const callback = options[key];
             if (callback)
                 Object.defineProperty(isolated, key, { enumerable: true, configurable: false,
                     value: (...args) => taskSourceInvocation.exit(() => Reflect.apply(callback, options, args)) });
         }
         if (options.groupObservationSource) {
+            preparationHostApply(preparationHostSet, managedHostSources, [this, options.groupObservationSource]);
             const source = options.groupObservationSource;
             const inspect = source.inspectGroupObservationReference, commit = source.commitGroupObservationReference;
             isolated.groupObservationSource = {
@@ -253,8 +880,44 @@ export class InProcessTaskRuntimeHost {
             };
         }
         this.options = isolated;
+        this.#continuityInput = new ContinuityInputSource(options, isolated.snapshotStore, isolated.materialRegistry, () => { if (this.#sourceClosing || this.#stoppedAcceptingReason)
+            throw Error('input_owner_unavailable'); }, (taskId, sessionId) => { const reservation = Object.freeze({ taskId, sessionId, reservationId: randomUUID() }); this.identityReservations.add(reservation); return reservation; }, reservation => this.identityReservations.has(reservation), taskId => this.executionPromises.has(taskId) || this.activeExecutions.has(taskId) || this.preparedSources.has(taskId) || this.admissionPromises.has(taskId) || this.#continuityPreparing.has(taskId), (fn, args) => taskSourceInvocation.exit(() => Reflect.apply(fn, options, args)));
+        if (preparationStore) {
+            this.#defaultDispatchStoreIO = readOriginalPreparationStoreIO(preparationStore.store, preparationStore.identity);
+            preparationHostDefine(isolated, 'snapshotStore', { __proto__: null, value: preparationStore.store, writable: false, configurable: false });
+            preparationHostDefine(this, 'options', { __proto__: null, value: isolated, writable: false, configurable: false });
+        }
+        // Identity is available only for a genuine original File Store; ordinary
+        // mock stores keep their previous Host ABI and acquire no identity port.
+        const identityStore = preparationHostDescriptor(isolated, 'snapshotStore');
+        if (identityStore && preparationHostOwn(identityStore, 'value')) {
+            let originalIdentityIO;
+            try {
+                originalIdentityIO = readOriginalTaskStoreHostIdentityIO(identityStore.value);
+            }
+            catch { }
+            if (originalIdentityIO) {
+                const original = originalIdentityIO, store = identityStore.value;
+                const enter = (initialize) => this.#runSourceOperation(async () => {
+                    const ownOptions = preparationHostDescriptor(this, 'options'), ownStore = preparationHostDescriptor(isolated, 'snapshotStore');
+                    if (this.#stoppedAcceptingReason || this.#sourceClosing || !ownOptions || !preparationHostOwn(ownOptions, 'value') || ownOptions.value !== isolated || !ownStore || !preparationHostOwn(ownStore, 'value') || ownStore.value !== store)
+                        throw Error('TASK_HOST_IDENTITY_HOST_CLOSED');
+                    return taskSourceInvocation.exit(() => initialize ? original.initialize() : original.read());
+                });
+                const io = preparationHostFreeze({ __proto__: null, initialize: () => enter(true), read: () => enter(false) });
+                preparationHostApply(preparationHostSet, hostIdentityHosts, [this, { store, io }]);
+            }
+        }
         this.taskIdleTimeoutMs = resolveExecutionIdleMs(options.taskIdleTimeoutMs === undefined ? process.env.XIAOK_TASK_IDLE_TIMEOUT_MS : String(options.taskIdleTimeoutMs));
-        taskSourceParticipants.set(this, { seal: () => this.sealSourceIngress(), drain: () => this.drainSourceParticipant() });
+        taskSourceParticipants.set(this, { stopAccepting: reason => preparationStore ? this.#stopAccepting(reason) : this.stopAccepting(reason), abortAllActive: reason => this.abortAllActive(reason),
+            seal: () => preparationStore ? this.#sealSourceIngress() : this.sealSourceIngress(), drain: () => preparationStore ? this.#drainSourceParticipant() : this.drainSourceParticipant() });
+        if (preparationStore) {
+            const original = preparationStore, source = dispatchSource.value, view = preparationHostFreeze({ __proto__: null, identity: preparationHostFreeze(preparationHostCreate(null)), store: original.store, storeIdentity: original.identity });
+            const assertLocal = () => { if (this.#sourceClosing || this.#stoppedAcceptingReason || this.options !== isolated || this.options.snapshotStore !== original.store)
+                throw Error('DEFAULT_DISPATCH_PREPARATION_HOST_REQUIRED'); };
+            const io = preparationHostFreeze({ __proto__: null, prepare: async (proof, requestSource) => { assertLocal(); return this.#prepareDefaultDispatchTask(proof, requestSource); }, observe: async (proof, requestSource) => { assertLocal(); return this.#readDefaultDispatchPreparation(proof, requestSource); } });
+            preparationHostApply(preparationHostSet, preparationHostBirths, [this, { source, view, io, assertLocal }]);
+        }
     }
     /** Installed once by service.initialize, before its recovery microtask runs. */
     bindMultiAgentRecovery(ready) {
@@ -265,93 +928,219 @@ export class InProcessTaskRuntimeHost {
     }
     /** No filesystem/index write and no runnable task until prepareTask commits. */
     reserveTaskIdentity() {
-        if (this.stoppedAcceptingReason)
-            throw new Error(`shutting_down: ${this.stoppedAcceptingReason}`);
-        const reservation = Object.freeze({ taskId: this.options.createTaskId?.() ?? `task_${randomUUID()}`, reservationId: randomUUID() });
+        if (this.#stoppedAcceptingReason)
+            throw new Error(`shutting_down: ${this.#stoppedAcceptingReason}`);
+        const reservation = Object.freeze({ taskId: this.options.createTaskId?.() ?? `task_${randomUUID()}`, reservationId: randomUUID(), sessionId: this.createSessionId() });
         this.identityReservations.add(reservation);
         return reservation;
     }
+    /** Passive same-Host committed view; never an execution/physical permission. */
+    pendingWorkTaskIds() { return [...new Set([...this.executionPromises.keys(), ...this.activeExecutions.keys(), ...this.cancellationPromises.values(), ...this.admissionPromises.keys(), ...this.#continuityPreparing])]; }
+    #continuitySnapshots = new Map();
+    #continuityStore;
+    static { originalContinuityCommitted = (host, store, id) => { if (!host || typeof host !== 'object' || !(#continuitySnapshots in host) || host.#continuityStore !== store)
+        throw Error('TASK_HOST_ORIGINAL_COMMITTED_SOURCE_REQUIRED'); const value = host.#continuitySnapshots.get(id); return value ? structuredClone(value) : null; }; }
+    readContinuitySourceSnapshot(taskId) {
+        if (this.#sourceClosing)
+            throw Error('input_owner_unavailable');
+        const snapshot = this.#continuitySnapshots.get(taskId);
+        return snapshot ? structuredClone(snapshot) : null;
+    }
+    assertCurrentInputExecution(taskId) {
+        const snapshot = this.lastCommittedSnapshots.get(taskId), execution = this.activeExecutions.get(taskId);
+        if (!snapshot || !execution || execution.controller.signal.aborted || this.#stoppedAcceptingReason || this.#sourceClosing)
+            throw Error('input_execution_snapshot_unavailable');
+        this.#continuityInput.admit(snapshot);
+    }
+    assertInputOwnerDependencies(store, materials) { this.#continuityInput.assertDependencies(store, materials); }
+    bindPendingInputIdentity(id, reservation) { return this.#runSourceOperation(() => this.#continuityInput.bind(id, reservation)); }
+    restorePendingInputIdentity(id) { return this.#runSourceOperation(() => this.#continuityInput.restore(id)); }
+    consumeFailedInputPreparation(id, reservation, revision, digest) { this.#continuityInput.consumeFailed(id, reservation, revision, digest); }
     async prepareTask(input, preparation) {
-        return this.runSourceOperation(() => this.prepareTaskSourceOwned(input, preparation));
+        return this.#runSourceOperation(() => this.prepareTaskSourceOwned(input, preparation));
     }
     async prepareTaskSourceOwned(input, preparation) {
-        let marker;
-        const taskId = preparation?.reservation?.taskId ?? this.createTaskId();
-        if (preparation) {
-            if (!this.identityReservations.has(preparation.reservation))
-                throw new Error('invalid or consumed task identity reservation');
-            if (!this.options.authorizePreparation)
-                throw new Error('multi_agent_preparation_not_supported');
-            marker = { ...preparation.marker };
-            this.options.authorizePreparation(taskId, marker);
-            this.identityReservations.delete(preparation.reservation);
+        const reservation = preparation?.reservation;
+        let failed = true;
+        try {
+            this.#continuityInput.begin(reservation, input);
+            let marker;
+            const taskId = reservation?.taskId ?? this.createTaskId();
+            if (preparation) {
+                if (!this.identityReservations.has(preparation.reservation))
+                    throw Error('invalid or consumed task identity reservation');
+                if (!this.options.authorizePreparation)
+                    throw Error('multi_agent_preparation_not_supported');
+                marker = { ...preparation.marker };
+                this.options.authorizePreparation(taskId, marker);
+                this.identityReservations.delete(preparation.reservation);
+            }
+            const result = await this.prepareTaskSnapshot(input, taskId, marker, reservation);
+            failed = false;
+            return result;
         }
-        return this.prepareTaskSnapshot(input, taskId, marker);
+        finally {
+            this.#continuityInput.finish(reservation, failed);
+            if (reservation && this.#continuityInput.marker(reservation))
+                this.identityReservations.delete(reservation);
+        }
+    }
+    /** Prepare only. Durable child identity is independent of any gesture/parent.
+     * The runtime6 launch/permission/physical resource contract remains closed. */
+    async prepareDefaultDispatchTask(proof, requestSource) { return this.#prepareDefaultDispatchTask(proof, requestSource); }
+    async #prepareDefaultDispatchTask(proof, requestSource) {
+        return this.#runSourceOperation(async () => {
+            const issuer = this.#defaultDispatchPreparationIssuer;
+            if (!issuer)
+                throw Error('DEFAULT_DISPATCH_PREPARATION_SOURCE_REQUIRED');
+            if (this.#stoppedAcceptingReason)
+                throw Error('DEFAULT_DISPATCH_PREPARATION_HOST_REQUIRED');
+            const frame = issuer.open(proof, requestSource), input = frame.input;
+            if (this.options.authorizePreparation || input.executionScope)
+                throw Error('DEFAULT_DISPATCH_PREPARATION_CAPABILITY_UNAVAILABLE');
+            const ticket = frame.issue(async () => {
+                const materials = input.materials.map(item => {
+                    const value = frame.sdk(this.options.materialRegistry, 'get', [item.materialId]);
+                    if (!value)
+                        throw Error(`unknown material: ${item.materialId}`);
+                    return item.role ? { ...value, role: item.role } : value;
+                });
+                const understanding = buildTaskUnderstanding({ prompt: input.prompt, materials });
+                const context = await this.#resolveContextHistory(frame.marker.taskId, input.context), now = frame.sdk(this.#defaultDispatchPreparationClock, 'now', [], this.#defaultDispatchPreparationClock.receiver);
+                if (typeof now !== 'number' || !Number.isSafeInteger(now) || now < 0)
+                    throw Error('DEFAULT_DISPATCH_PREPARATION_CLOCK_INVALID');
+                frame.assertCurrent();
+                const snapshot = { taskId: frame.marker.taskId, sessionId: frame.marker.sessionId, status: 'understanding', prompt: input.prompt,
+                    materials: materials.map(material => frame.sdk(this.options.materialRegistry, 'toView', [material])), understanding,
+                    events: [{ type: 'task_started', taskId: frame.marker.taskId }, { type: 'understanding_updated', understanding }],
+                    ...(context.audit ? { context: context.audit } : {}), usage: { inputTokens: 0, outputTokens: 0, known: false }, createdAt: now, updatedAt: now };
+                frame.assertCurrent();
+                return frame.capture(snapshot);
+            });
+            const result = await this.#recordSourcePersistence(() => this.#defaultDispatchStoreIO.prepare(ticket));
+            frame.assertCurrent();
+            return result;
+        });
+    }
+    /** Observe an original preparation without builder, repair, execution or
+     * durable-write qualification. A null result is only this read cut. */
+    readDefaultDispatchPreparation(proof, requestSource) { return this.#readDefaultDispatchPreparation(proof, requestSource); }
+    #readDefaultDispatchPreparation(proof, requestSource) {
+        return this.#runSourceOperation(async () => {
+            const issuer = this.#defaultDispatchPreparationIssuer;
+            if (!issuer)
+                throw Error('DEFAULT_DISPATCH_PREPARATION_SOURCE_REQUIRED');
+            if (this.#stoppedAcceptingReason)
+                throw Error('DEFAULT_DISPATCH_PREPARATION_HOST_REQUIRED');
+            const frame = issuer.open(proof, requestSource, 'observe'), ticket = frame.issueObservation();
+            const result = await taskSourceInvocation.exit(() => this.#defaultDispatchStoreIO.observe(ticket));
+            frame.assertCurrent();
+            return result;
+        });
     }
     /** Main-only ordinary identity path; multiagent hosts must supply their real marker. */
     async prepareReservedTask(input, reservation) {
-        return this.runSourceOperation(() => this.prepareReservedTaskSourceOwned(input, reservation));
+        return this.#runSourceOperation(() => this.prepareReservedTaskSourceOwned(input, reservation));
     }
     async prepareReservedTaskSourceOwned(input, reservation) {
-        const valid = this.identityReservations.has(reservation);
-        this.identityReservations.delete(reservation);
-        if (!valid)
-            throw Error('invalid or consumed task identity reservation');
-        if (this.stoppedAcceptingReason)
-            throw Error(`shutting_down: ${this.stoppedAcceptingReason}`);
-        if (this.options.authorizePreparation || input.executionScope)
-            throw Error('multi_agent_preparation_required');
-        return this.prepareTaskSnapshot(input, reservation.taskId);
+        let failed = true;
+        try {
+            this.#continuityInput.begin(reservation, input);
+            const valid = this.identityReservations.has(reservation);
+            this.identityReservations.delete(reservation);
+            if (!valid)
+                throw Error('invalid or consumed task identity reservation');
+            if (this.#stoppedAcceptingReason)
+                throw Error(`shutting_down: ${this.#stoppedAcceptingReason}`);
+            if (this.options.authorizePreparation || input.executionScope)
+                throw Error('multi_agent_preparation_required');
+            const result = await this.prepareTaskSnapshot(input, reservation.taskId, undefined, reservation);
+            failed = false;
+            return result;
+        }
+        finally {
+            this.#continuityInput.finish(reservation, failed);
+        }
     }
     assertTaskIdentityReservation(reservation) {
-        if (this.stoppedAcceptingReason || !this.identityReservations.has(reservation))
+        if (this.#stoppedAcceptingReason || !this.identityReservations.has(reservation))
             throw Error('invalid or consumed task identity reservation');
     }
-    async prepareTaskSnapshot(input, taskId, marker) {
-        if (input.permissionMode) {
-            this.permissionModes.set(taskId, input.permissionMode);
-        }
-        if (input.watchdogMs !== undefined && Number.isFinite(input.watchdogMs) && input.watchdogMs > 0) {
-            this.taskWatchdogs.set(taskId, input.watchdogMs);
-        }
-        if (input.maxToolLoopIterations !== undefined && Number.isFinite(input.maxToolLoopIterations) && input.maxToolLoopIterations > 0) {
-            this.maxToolLoopIterations.set(taskId, input.maxToolLoopIterations);
-        }
-        const sessionId = this.createSessionId();
-        const materials = input.materials.map((item) => {
-            const record = taskSourceInvocation.exit(() => this.options.materialRegistry.get(item.materialId));
-            if (!record) {
-                throw new Error(`unknown material: ${item.materialId}`);
+    async prepareTaskSnapshot(input, taskId, marker, reservation) {
+        if (this.#continuityPreparing.has(taskId))
+            throw Error('input_identity_conflict');
+        this.#continuityPreparing.add(taskId);
+        try {
+            if (input.permissionMode) {
+                this.permissionModes.set(taskId, input.permissionMode);
             }
-            return item.role ? { ...record, role: item.role } : record;
-        });
-        const understanding = buildTaskUnderstanding({ prompt: input.prompt, materials });
-        const contextHistory = await this.resolveContextHistory(taskId, input.context);
-        this.taskHistories.set(taskId, contextHistory.history);
-        const snapshot = {
-            taskId,
-            sessionId,
-            status: 'understanding',
-            prompt: input.prompt,
-            materials: materials.map((material) => taskSourceInvocation.exit(() => this.options.materialRegistry.toView(material))),
-            understanding,
-            events: [],
-            context: contextHistory.audit,
-            executionScope: input.executionScope,
-            ...(marker ? { multiAgentPreparation: marker } : {}),
-            usage: { inputTokens: 0, outputTokens: 0, known: false },
-            createdAt: this.now(),
-            updatedAt: this.now(),
-        };
-        await this.saveSnapshot(snapshot);
-        await this.appendEvent(taskId, { type: 'task_started', taskId });
-        await this.appendEvent(taskId, { type: 'understanding_updated', understanding });
-        return { taskId, understanding };
+            if (input.watchdogMs !== undefined && Number.isFinite(input.watchdogMs) && input.watchdogMs > 0) {
+                this.taskWatchdogs.set(taskId, input.watchdogMs);
+            }
+            if (input.maxToolLoopIterations !== undefined && Number.isFinite(input.maxToolLoopIterations) && input.maxToolLoopIterations > 0) {
+                this.maxToolLoopIterations.set(taskId, input.maxToolLoopIterations);
+            }
+            const sessionId = reservation?.sessionId ?? this.createSessionId();
+            this.#continuityInput.assertPreparation(reservation, input);
+            const materials = input.materials.map((item) => {
+                const record = taskSourceInvocation.exit(() => this.options.materialRegistry.get(item.materialId));
+                if (!record) {
+                    throw new Error(`unknown material: ${item.materialId}`);
+                }
+                return item.role ? { ...record, role: item.role } : record;
+            });
+            const understanding = buildTaskUnderstanding({ prompt: input.prompt, materials });
+            const contextHistory = await this.#resolveContextHistory(taskId, input.context);
+            this.#continuityInput.assertPreparation(reservation, input);
+            this.taskHistories.set(taskId, contextHistory.history);
+            const snapshot = {
+                taskId,
+                sessionId,
+                status: 'understanding',
+                prompt: input.prompt,
+                materials: materials.map((material) => taskSourceInvocation.exit(() => this.options.materialRegistry.toView(material))),
+                understanding,
+                events: [],
+                context: contextHistory.audit,
+                executionScope: input.executionScope,
+                ...(marker ? { multiAgentPreparation: marker } : {}),
+                ...(this.#continuityInput.marker(reservation) ? { inputPreparation: this.#continuityInput.marker(reservation) } : {}),
+                usage: { inputTokens: 0, outputTokens: 0, known: false },
+                createdAt: this.now(),
+                updatedAt: this.now(),
+            };
+            this.#continuityInput.writeEntered(reservation);
+            await this.saveSnapshot(snapshot);
+            this.#continuityInput.assertPreparation(reservation, input);
+            if (this.options.onPreparedSnapshot)
+                await this.invokePhysicalConsumer(taskId, this.options.onPreparedSnapshot, this.options, [snapshot]);
+            await this.appendEvent(taskId, { type: 'task_started', taskId });
+            await this.appendEvent(taskId, { type: 'understanding_updated', understanding });
+            this.#continuityInput.assertPreparation(reservation, input);
+            const receipt = Object.freeze(Object.create(null));
+            const fact = { taskId, sessionId, prompt: snapshot.prompt, threadId: snapshot.context?.threadId,
+                permissionMode: this.permissionModes.get(taskId), executionScope: structuredClone(snapshot.executionScope) };
+            this.preparedSources.set(taskId, receipt);
+            preparedSourceReceipts.set(receipt, { fact, assertCurrent: () => {
+                    if (this.#stoppedAcceptingReason || this.preparedSources.get(taskId) !== receipt || this.executionPromises.has(taskId)
+                        || this.activeExecutions.has(taskId) || this.permissionModes.get(taskId) !== fact.permissionMode)
+                        throw Error('task_prepared_source_receipt_stale');
+                } });
+            return { taskId, understanding };
+        }
+        finally {
+            this.#continuityPreparing.delete(taskId);
+        }
+    }
+    getPreparedSourceReceipt(taskId) {
+        return this.preparedSources.get(taskId);
     }
     async startTask(taskId) {
-        return this.runSourceOperation(() => this.startTaskSourceOwned(taskId));
+        return this.#runSourceOperation(() => this.startTaskSourceOwned(taskId));
     }
     async startTaskSourceOwned(taskId) {
+        if (isOriginalChildPreparationTaskId(taskId))
+            throw Error('DEFAULT_DISPATCH_EXECUTION_UNAVAILABLE');
         // The duplicate guard runs inside startTrackedExecution, before its first
         // await, so a concurrent duplicate loses deterministically instead of
         // racing a snapshot read. This is a deliberate behaviour change (R27-02):
@@ -371,70 +1160,171 @@ export class InProcessTaskRuntimeHost {
      * here, so `drain()` observes a real map rather than a second counter.
      */
     startTrackedExecution(taskId) {
+        this.preparedSources.delete(taskId);
         if (this.staleRecoveryWrites.has(taskId))
             throw new Error(`task recovery in progress: ${taskId}`);
         if (this.executionPromises.has(taskId) || this.activeExecutions.has(taskId)) {
             throw new Error(`task already started: ${taskId}`);
         }
-        if (this.stoppedAcceptingReason && !(this.sourceClosing && this.stoppedAcceptingReason === 'profile_migration' && this.continuingSourceInvocation())) {
-            throw new Error(`shutting_down: ${this.stoppedAcceptingReason}`);
+        if (this.#stoppedAcceptingReason && !(this.#sourceClosing && this.#stoppedAcceptingReason === 'profile_migration' && this.#continuingSourceInvocation())) {
+            throw new Error(`shutting_down: ${this.#stoppedAcceptingReason}`);
         }
+        const physical = this.beginPhysicalExecution(taskId);
         const token = this.options.acquireExecutionToken?.(taskId) ?? null;
         const admission = this.options.assertTaskAdmission
-            ? this.requireSnapshot(taskId).then(snapshot => this.options.assertTaskAdmission(snapshot))
-            : Promise.resolve();
+            ? this.requireSnapshot(taskId).then(snapshot => { this.#continuityInput.admit(snapshot); return this.options.assertTaskAdmission(snapshot); })
+            : this.requireSnapshot(taskId).then(snapshot => { this.#continuityInput.admit(snapshot); });
         this.admissionPromises.set(taskId, admission);
         const execPromise = admission.then(() => this.executeTask(taskId)
-            .catch(error => { this.sourceCloseFailures.push(error); }), () => { })
+            .catch(error => { this.#sourceCloseFailures.push(error); }), () => { })
             .finally(() => this.finalizeExecution(taskId, () => {
             this.executionPromises.delete(taskId);
             this.admissionPromises.delete(taskId);
             taskSourceInvocation.exit(() => token?.release());
-        }).catch(error => { this.sourceCloseFailures.push(error); throw error; }));
+        }).catch(error => { this.#sourceCloseFailures.push(error); throw error; }))
+            .finally(() => physical ? this.finishPhysicalExecution(physical) : undefined);
         this.executionPromises.set(taskId, execPromise);
-        if (this.sourceClosing && this.continuingSourceInvocation())
-            this.sourceClosingExecutions.set(taskId, { promise: execPromise, execution: this.activeExecutions.get(taskId) });
+        if (this.#sourceClosing && this.#continuingSourceInvocation())
+            this.#sourceClosingExecutions.set(taskId, { promise: execPromise, execution: this.activeExecutions.get(taskId) });
+        if (this.options.onWorkReleased) {
+            const notification = execPromise.then(() => { if (this.#stoppedAcceptingReason || this.#sourceClosing)
+                return; return this.#runSourceOperation(() => this.invokePhysicalConsumer(taskId, this.options.onWorkReleased, this.options, [taskId])); });
+            void notification.catch(error => { this.#sourceCloseFailures.push(error); });
+        }
         return execPromise;
     }
-    continuingSourceInvocation() {
-        const scope = taskSourceInvocation.getStore();
-        return scope?.host === this && scope.open && scope.kind === 'ingress'
-            && this.sourceInvocations.has(scope) && this.sourceClosingInvocations.has(scope) ? scope : undefined;
+    beginPhysicalExecution(taskId) {
+        const population = preparationHostApply(preparationHostGet, hostResourcePopulations, [this]);
+        if (!population)
+            return;
+        let complete;
+        const completion = new Promise(yes => { complete = yes; }), receipt = preparationHostFreeze(preparationHostCreate(null));
+        const row = { host: this, store: population.store, taskId, parentRef: readCurrentOriginalRootExecutionContext(), receipt, fates: [...(this.#physicalConsumerFates.get(taskId) ?? [])], finished: false, complete, completion };
+        this.#physicalExecutions.set(taskId, row);
+        preparationHostApply(preparationHostSet, hostPhysicalExecutions, [this, this.#physicalExecutions]);
+        preparationHostApply(preparationHostSet, hostPhysicalReceipts, [receipt, row]);
+        return row;
     }
-    runSourceOperation(work, tailTaskId) {
-        if (this.sourceClosing && !this.continuingSourceInvocation()
-            && (tailTaskId === undefined || !this.isOriginalSourceTail(tailTaskId)))
+    beginDeliveryWorker(taskId, snapshot, options) {
+        const population = preparationHostApply(preparationHostGet, hostResourcePopulations, [this]);
+        if (!population)
+            return undefined;
+        const physical = this.#physicalExecutions.get(taskId);
+        if (!physical || physical.finished || physical.store !== population.store || snapshot.taskId !== taskId || this.deliveryVerifier !== this.#originalDeliveryVerifier)
+            throw Error('TASK_HOST_DELIVERY_WORKER_CONTEXT_REQUIRED');
+        const ticket = preparationHostFreeze(preparationHostCreate(null));
+        // The original builder runs once. Neither the SDK nor a public verifier
+        // invocation may replace its request ID, snapshot or frame afterwards.
+        const deliveryRequest = buildDeliveryFactsV1(snapshot, randomUUID());
+        const initialFrameBase64 = Buffer.from(encodeDeliveryFrame(deliveryRequest, DELIVERY_INPUT_LIMIT), 'utf8').toString('base64');
+        const freezeData = (value) => { if (value && typeof value === 'object') {
+            for (const key of Reflect.ownKeys(value)) {
+                const field = preparationHostDescriptor(value, key);
+                if (!field || !preparationHostOwn(field, 'value'))
+                    throw Error('TASK_HOST_DELIVERY_WORKER_REQUEST_REQUIRED');
+                freezeData(field.value);
+            }
+            preparationHostFreeze(value);
+        } };
+        freezeData(deliveryRequest);
+        let row;
+        const assertLocal = () => { if (!row.active || physical.finished || this.#physicalExecutions.get(taskId) !== physical || this.deliveryVerifier !== row.verifier)
+            throw Error('TASK_HOST_DELIVERY_WORKER_CLOSED'); };
+        const assertCurrent = () => { assertLocal(); if (options.signal.aborted)
+            throw options.signal.reason; if (!Number.isFinite(options.deadline) || performance.now() >= options.deadline)
+            throw Error('delivery_timeout'); assertLocal(); };
+        const context = preparationHostFreeze({ pOnly: true, executionClass: 'snapshot_prep', taskId, parentRef: physical.parentRef, assertCurrent, assertLocal });
+        const workerOptions = preparationHostFreeze({ execArgv: preparationHostFreeze([]), stdout: true, stderr: true, resourceLimits: preparationHostFreeze({ maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 32, stackSizeMb: 4 }) });
+        const request = preparationHostFreeze({ workerKind: 'delivery_verifier', entry: fileURLToPath(new URL('./delivery-verifier-worker.js', import.meta.url)), options: workerOptions, initialFrameBase64, deliveryRequest, assertCurrent, assertLocal });
+        row = { host: this, store: population.store, populationId: population.identity, physical, verifier: this.#originalDeliveryVerifier, snapshot, options, active: true, context, request };
+        preparationHostApply(preparationHostSet, deliveryWorkerBirths, [ticket, row]);
+        return { ticket, seal() { row.active = false; } };
+    }
+    async finishPhysicalExecution(row) {
+        try {
+            const consumer = this.persistedEventDispatchChains.get(row.taskId);
+            if (consumer)
+                await consumer;
+            await joinTaskPhysicalFates(row.fates);
+            row.finalSnapshot = structuredClone(await this.requireSnapshot(row.taskId));
+            row.sessionId = row.finalSnapshot.sessionId;
+            row.storeCut = readOriginalTaskStorePhysicalIO(row.store).capture();
+            await row.storeCut.waitKnown();
+            row.finished = true;
+        }
+        catch (error) {
+            row.failure = { error };
+            this.#sourceCloseFailures.push(error);
+        }
+        finally {
+            row.complete();
+        }
+    }
+    async invokePhysicalConsumer(taskId, fn, receiver, args) {
+        const custody = createRoomTurnCustody();
+        let active = this.#physicalConsumerFates.get(taskId);
+        if (!active) {
+            active = new Set();
+            this.#physicalConsumerFates.set(taskId, active);
+        }
+        active.add(custody);
+        const execution = this.#physicalExecutions.get(taskId);
+        if (execution && !execution.finished)
+            execution.fates.push(custody);
+        try {
+            return await invokeTaskPhysicalSdk(custody, fn, receiver, args);
+        }
+        finally {
+            try {
+                custody.assertPhysicalKnown();
+                active.delete(custody);
+                if (!active.size)
+                    this.#physicalConsumerFates.delete(taskId);
+            }
+            catch { /* The original unknown custody stays owned. */ }
+        }
+    }
+    #continuingSourceInvocation() {
+        const scope = currentTaskSourceInvocation();
+        return scope?.host === this && scope.open && scope.kind === 'ingress'
+            && this.#sourceInvocations.has(scope) && this.#sourceClosingInvocations.has(scope) ? scope : undefined;
+    }
+    #runSourceOperation(work, tailTaskId) {
+        if (this.#sourceClosing && !this.#continuingSourceInvocation()
+            && (tailTaskId === undefined || !this.#isOriginalSourceTail(tailTaskId)))
             return Promise.reject(Error('task_source_closing'));
-        const inherited = taskSourceInvocation.getStore();
+        const inherited = currentTaskSourceInvocation();
         const existing = inherited?.host === this && inherited.open && inherited.kind === 'ingress'
-            && this.sourceInvocations.has(inherited) ? inherited : undefined;
+            && this.#sourceInvocations.has(inherited) ? inherited : undefined;
         const scope = existing ?? { host: this, kind: tailTaskId === undefined ? 'ingress' : 'tail', open: true };
         if (!existing)
-            this.sourceInvocations.add(scope);
+            this.#sourceInvocations.add(scope);
         let resolve, reject;
         const run = new Promise((yes, no) => { resolve = yes; reject = no; });
-        this.sourceOperations.add(run);
+        this.#sourceOperations.add(run);
         const settled = () => {
-            this.sourceOperations.delete(run);
+            this.#sourceOperations.delete(run);
             if (!existing) {
                 scope.open = false;
-                this.sourceInvocations.delete(scope);
-                this.sourceClosingInvocations.delete(scope);
+                this.#sourceInvocations.delete(scope);
+                this.#sourceClosingInvocations.delete(scope);
             }
         };
         void run.then(settled, settled);
+        const token = preparationHostFreeze(preparationHostCreate(null));
+        preparationHostApply(preparationHostSet, taskSourceInvocationRows, [token, scope]);
         try {
-            taskSourceInvocation.run(scope, () => Promise.resolve(work()).then(resolve, reject));
+            taskSourceInvocation.run(token, () => Promise.resolve(work()).then(resolve, reject));
         }
         catch (error) {
             reject(error);
         }
         return run;
     }
-    isOriginalSourceTail(taskId) {
-        if (this.sourceTailClosed)
+    #isOriginalSourceTail(taskId) {
+        if (this.#sourceTailClosed)
             return false;
-        const original = this.sourceClosingExecutions.get(taskId);
+        const original = this.#sourceClosingExecutions.get(taskId);
         const execution = this.activeExecutions.get(taskId);
         if (!original || !execution || this.executionPromises.get(taskId) !== original.promise)
             return false;
@@ -449,32 +1339,37 @@ export class InProcessTaskRuntimeHost {
         const populationClose = taskSourcePopulationClosers.get(this);
         if (populationClose)
             return populationClose();
-        if (this.sourceClosePromise)
-            return this.sourceClosePromise;
+        if (this.#sourceClosePromise)
+            return this.#sourceClosePromise;
         let resolve, reject;
-        this.sourceClosePromise = new Promise((yes, no) => { resolve = yes; reject = no; });
-        this.sealSourceIngress();
-        void finishTaskSourcePopulation(this.options.snapshotStore, [taskSourceParticipants.get(this)]).then(resolve, reject);
-        return this.sourceClosePromise;
+        this.#sourceClosePromise = new Promise((yes, no) => { resolve = yes; reject = no; });
+        this.#sealSourceIngress();
+        void finishTaskSourcePopulation(this.options.snapshotStore, [taskSourceParticipants.get(this)], [], this.#defaultDispatchStoreIO).then(resolve, reject);
+        return this.#sourceClosePromise;
     }
-    sealSourceIngress() {
-        if (this.sourceClosing)
+    #sealSourceIngress() {
+        if (this.#sourceClosing)
             return;
-        this.sourceClosing = true;
-        if (!this.stoppedAcceptingReason)
-            this.stopAccepting('profile_migration');
-        for (const scope of this.sourceInvocations)
+        this.#sourceClosing = true;
+        this.#defaultDispatchPreparationIssuer?.seal();
+        if (!this.#stoppedAcceptingReason)
+            this.#stopAccepting('profile_migration');
+        for (const scope of this.#sourceInvocations)
             if (scope.open && scope.kind === 'ingress')
-                this.sourceClosingInvocations.add(scope);
+                this.#sourceClosingInvocations.add(scope);
         for (const [taskId, promise] of this.executionPromises)
-            this.sourceClosingExecutions.set(taskId, { promise, execution: this.activeExecutions.get(taskId) });
+            this.#sourceClosingExecutions.set(taskId, { promise, execution: this.activeExecutions.get(taskId) });
     }
-    drainSourceParticipant() {
-        if (this.sourceDrainPromise)
-            return this.sourceDrainPromise;
-        this.sourceDrainPromise = (async () => {
+    #drainSourceParticipant() {
+        if (this.#sourceDrainPromise)
+            return this.#sourceDrainPromise;
+        this.#sourceDrainPromise = (async () => {
             for (;;) {
-                const pending = [...this.sourceOperations, ...this.executionPromises.values(), ...this.cancellationPromises.keys()];
+                // These are actual registered consumer Promises, including callbacks
+                // queued before seal but not yet entered. They can write other original
+                // stores; closing this participant must not outlive their accepted tail.
+                // This does not grant callbacks a fresh source ingress after seal.
+                const pending = [...this.#sourceOperations, ...this.executionPromises.values(), ...this.cancellationPromises.keys(), ...this.persistedEventDispatchChains.values(), ...[...this.#physicalExecutions.values()].filter(row => !row.finished && !row.failure).map(row => row.completion)];
                 if (pending.length) {
                     await Promise.allSettled(pending);
                     continue;
@@ -487,18 +1382,30 @@ export class InProcessTaskRuntimeHost {
                             this.mutationChains.delete(taskId);
                     continue;
                 }
+                this.#sourceCloseFailures.push(...await drainManagedHostGroups(this));
+                if (this.#defaultDispatchPreparationIssuer)
+                    try {
+                        await this.#defaultDispatchPreparationIssuer.drain();
+                    }
+                    catch (error) {
+                        this.#sourceCloseFailures.push(error);
+                    }
                 // Each Host seals its tail; only the actual population closes the shared store.
-                this.sourceTailClosed = true;
-                return [...this.sourceCloseFailures];
+                this.#sourceTailClosed = true;
+                return [...this.#sourceCloseFailures];
             }
         })();
-        return this.sourceDrainPromise;
+        return this.#sourceDrainPromise;
     }
     /** Shutdown owner API (§5.5 phase ③). */
-    stopAccepting(reason = 'app_shutdown') {
-        this.stoppedAcceptingReason = reason;
+    stopAccepting(reason = 'app_shutdown') { this.#stopAccepting(reason); }
+    #stopAccepting(reason) {
+        this.#stoppedAcceptingReason = typeof reason === 'string' && reason.length ? reason : 'app_shutdown';
+        revokeManagedHostGroups(this, new Error(this.#stoppedAcceptingReason));
     }
     abortAllActive(reason = 'app_shutdown') {
+        for (const taskId of this.executionPromises.keys())
+            this.pendingExecutionAborts.set(taskId, reason);
         for (const execution of this.activeExecutions.values()) {
             if (reason === 'app_shutdown')
                 execution.deliveryShutdownRequested = true;
@@ -506,9 +1413,20 @@ export class InProcessTaskRuntimeHost {
         }
     }
     async drain() {
-        while (this.executionPromises.size > 0 || this.cancellationPromises.size > 0) {
-            await Promise.allSettled([...this.executionPromises.values(), ...this.cancellationPromises.keys()]);
+        for (;;) {
+            const physical = [...this.#physicalExecutions.values()].filter(row => !row.finished && !row.failure).map(row => row.completion);
+            const pending = [...this.executionPromises.values(), ...this.cancellationPromises.keys(), ...physical];
+            if (!pending.length)
+                break;
+            await Promise.allSettled(pending);
         }
+        const groupFailures = await drainManagedHostGroups(this);
+        if (groupFailures.length)
+            throw new AggregateError(groupFailures, 'TASK_HOST_PHYSICAL_UNCONFIRMED', { cause: groupFailures[0] });
+        await this.#continuityInput.waitKnown();
+        for (const row of this.#physicalExecutions.values())
+            if (row.failure)
+                throw Error('TASK_HOST_PHYSICAL_UNCONFIRMED', { cause: row.failure.error });
     }
     activeExecutionCount() {
         return this.executionPromises.size;
@@ -522,7 +1440,7 @@ export class InProcessTaskRuntimeHost {
         return this.executionPromises.has(taskId) || this.activeExecutions.has(taskId);
     }
     async createTask(input) {
-        return this.runSourceOperation(() => this.createTaskSourceOwned(input));
+        return this.#runSourceOperation(() => this.createTaskSourceOwned(input));
     }
     async createTaskSourceOwned(input) {
         const prepared = await this.prepareTask(input);
@@ -530,7 +1448,7 @@ export class InProcessTaskRuntimeHost {
         return prepared;
     }
     async *subscribeTask(taskId, options) {
-        for await (const record of this.subscribeTaskRecords(taskId, options))
+        for await (const record of this.subscribeTaskRecords(taskId, { ...options, livePreviews: true }))
             yield record.event;
     }
     async *subscribeTaskRecords(taskId, options = {}) {
@@ -544,9 +1462,32 @@ export class InProcessTaskRuntimeHost {
         let fault;
         let snapshot;
         const subscription = {
+            livePreviews: options.livePreviews,
             push(record) {
                 if (closed)
                     return;
+                if (record.event.type === 'ui_preview') {
+                    const incoming = record.event;
+                    for (let i = queue.length - 1; i >= 0; i--) {
+                        const queued = queue[i].event;
+                        if (queued.type === 'ui_preview' && (incoming.toolUseId === 'all' || queued.toolUseId === incoming.toolUseId))
+                            queue.splice(i, 1);
+                    }
+                    let bytes = new TextEncoder().encode(incoming.preview?.content ?? '').length;
+                    for (let i = queue.length - 1; i >= 0; i--) {
+                        const queued = queue[i].event;
+                        if (queued.type !== 'ui_preview')
+                            continue;
+                        const size = new TextEncoder().encode(queued.preview?.content ?? '').length;
+                        if (bytes + size > 2_000_000)
+                            queue.splice(i, 1);
+                        else
+                            bytes += size;
+                    }
+                    // Preview backpressure must never fault the durable task event stream.
+                    if (queue.length >= 1000)
+                        return;
+                }
                 if (queue.length >= 1024) {
                     fault = new Error('task_event_subscriber_backpressure');
                     closed = true;
@@ -584,6 +1525,10 @@ export class InProcessTaskRuntimeHost {
                     continue;
                 }
                 const record = queue.shift();
+                if (record.event.type === 'ui_preview') {
+                    yield record;
+                    continue;
+                }
                 if (record.eventIndex < nextIndex)
                     continue;
                 if (record.eventIndex !== nextIndex)
@@ -601,17 +1546,93 @@ export class InProcessTaskRuntimeHost {
         }
     }
     async answerQuestion(input) {
-        return this.runSourceOperation(() => this.answerQuestionSourceOwned(input));
+        return this.#runSourceOperation(() => this.answerQuestionSourceOwned(input));
+    }
+    async askExecutionUser(taskId, execution, input, outerSignal) {
+        const signal = outerSignal ? AbortSignal.any([execution.controller.signal, outerSignal]) : execution.controller.signal;
+        const current = () => { if (this.activeExecutions.get(taskId) !== execution || execution.phase !== 'runner')
+            throw Error('SOL_PI_DESKTOP_EXECUTION_EXPIRED'); signal.throwIfAborted(); };
+        current();
+        if (this.liveQuestionAnswers.has(taskId))
+            throw Error('task_question_already_pending');
+        if (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 2000 || input.choices && (input.choices.length > 8 || input.choices.some(c => !c.id || c.id.length > 80 || !c.label || c.label.length > 300) || new Set(input.choices.map(c => c.id)).size !== input.choices.length))
+            throw Error('task_question_invalid');
+        const question = { taskId, questionId: `question_${randomUUID()}`, kind: 'freeform', prompt: input.prompt.trim(), ...(input.choices?.length ? { choices: input.choices.map(c => ({ ...c })) } : {}) };
+        let resolve, reject;
+        const answer = new Promise((yes, no) => { resolve = yes; reject = no; });
+        void answer.catch(() => { });
+        const pending = { question, execution, ready: false, signal, validateAnswer: input.validateAnswer, resolve, reject };
+        this.liveQuestionAnswers.set(taskId, pending);
+        this.questions.publish(question);
+        const abort = () => reject(Error('task_question_aborted'));
+        signal.addEventListener('abort', abort, { once: true });
+        execution.health?.wait(question.questionId);
+        try {
+            await this.flushRuntimeEvents(taskId);
+            current();
+            await this.appendEvent(taskId, { type: 'needs_user', question }, { runtimeOrigin: true, execution });
+            current();
+            pending.ready = true;
+            return await answer;
+        }
+        finally {
+            signal.removeEventListener('abort', abort);
+            execution.health?.resume(question.questionId);
+            if (this.liveQuestionAnswers.get(taskId) === pending)
+                this.liveQuestionAnswers.delete(taskId);
+            this.questions.clear(taskId, question.questionId);
+        }
     }
     async answerQuestionSourceOwned(input) {
-        if (this.options.assertTaskAdmission)
-            await this.options.assertTaskAdmission(await this.requireSnapshot(input.taskId));
+        if (isOriginalChildPreparationTaskId(input.taskId))
+            throw Error('DEFAULT_DISPATCH_EXECUTION_UNAVAILABLE');
+        const pending = this.liveQuestionAnswers.get(input.taskId);
+        const admissionSnapshot = await this.requireSnapshot(input.taskId);
+        this.#continuityInput.admit(admissionSnapshot);
+        if (this.options.assertTaskAdmission) {
+            const snapshot = admissionSnapshot;
+            if (pending)
+                await this.options.assertTaskAdmission(snapshot, 'live_answer');
+            else
+                await this.options.assertTaskAdmission(snapshot);
+        }
+        const currentQuestion = this.questions.getCurrent(input.taskId);
+        if (currentQuestion?.kind === 'freeform' && !pending)
+            throw Error('task_question_execution_not_live');
+        let value;
+        if (pending) {
+            if (!pending.ready || this.activeExecutions.get(input.taskId) !== pending.execution || pending.signal.aborted || pending.question.questionId !== input.answer.questionId)
+                throw Error('task_question_stale');
+            if (input.answer.type === 'choice') {
+                value = pending.question.choices?.find(c => c.id === input.answer.choiceId)?.label;
+                if (value === undefined)
+                    throw Error('task_question_invalid_choice');
+            }
+            else if (input.answer.type === 'text' && input.answer.text.trim() && input.answer.text.length <= 12000)
+                value = input.answer.text;
+            else
+                throw Error('task_question_invalid_answer');
+            pending.validateAnswer?.(value);
+            pending.ready = false;
+        }
         const result = this.questions.answer(input.taskId, input.answer);
         if (result.status === 'not_found') {
             throw new Error(`question not found: ${input.answer.questionId}`);
         }
         if (result.status === 'stale') {
             throw new Error(`stale question answer: ${input.answer.questionId}`);
+        }
+        if (pending) {
+            try {
+                await this.appendEvent(input.taskId, { type: 'question_resolved', questionId: pending.question.questionId, answerText: value }, { runtimeOrigin: true, execution: pending.execution });
+                pending.signal.throwIfAborted();
+                pending.resolve(value);
+            }
+            catch (error) {
+                pending.reject(error);
+                throw error;
+            }
+            return;
         }
         if (result.question.kind === 'confirm_understanding'
             && input.answer.type === 'choice'
@@ -622,9 +1643,10 @@ export class InProcessTaskRuntimeHost {
         }
     }
     cancelTask(taskId, reason = 'user_cancelled') {
-        return this.runSourceOperation(() => this.cancelTaskSourceOwned(taskId, reason));
+        return this.#runSourceOperation(() => this.cancelTaskSourceOwned(taskId, reason));
     }
     cancelTaskSourceOwned(taskId, reason = 'user_cancelled') {
+        this.preparedSources.delete(taskId);
         const existing = this.cancellationSettlements.get(taskId);
         const joined = existing && !existing.settled ? existing : undefined;
         const promise = Promise.resolve().then(() => this.cancelTaskOwned(taskId, reason, joined)).finally(() => {
@@ -641,6 +1663,8 @@ export class InProcessTaskRuntimeHost {
     }
     async cancelTaskOwned(taskId, reason, joined) {
         const snapshot = await this.requireSnapshot(taskId);
+        if (Object.hasOwn(snapshot, 'originalChildPreparation'))
+            throw Error('DEFAULT_DISPATCH_EXECUTION_UNAVAILABLE');
         const source = captureTaskSource(snapshot);
         if (TERMINAL_STATUSES.has(snapshot.status)) {
             if (joined) {
@@ -863,7 +1887,7 @@ export class InProcessTaskRuntimeHost {
                     // zero-cost snapshot as current. This observation has truly settled.
                     if (finalExecution)
                         finalExecution.publicationFailed = true;
-                    this.sourceCloseFailures.push(error);
+                    this.#sourceCloseFailures.push(error);
                     this.pendingTerminalPersistedEvents.delete(taskId);
                     console.warn('[task-host] cancellation finalization unconfirmed:', error instanceof Error ? error.message : String(error));
                 }
@@ -894,9 +1918,9 @@ export class InProcessTaskRuntimeHost {
                             finalPublicationReceipts.set(receipt, Object.freeze({ ticket: publication.ticket, taskId,
                                 sessionId: facts.sessionId, turnId: facts.turnId, historyDigest: facts.historyDigest,
                                 snapshotRevision: persisted.sequence, snapshotDigest: persisted.snapshotDigest }));
-                            await taskSourceInvocation.exit(() => publication.notify(receipt));
+                            await taskSourceInvocation.exit(() => this.invokePhysicalConsumer(taskId, publication.notify, publication, [receipt]));
                             confirmed = true;
-                        }).catch(error => { this.sourceCloseFailures.push(error); finalExecution.publicationFailed = true; console.warn('[task-host] final publication unconfirmed:', error instanceof Error ? error.message : String(error)); confirmed = true; });
+                        }).catch(error => { this.#sourceCloseFailures.push(error); finalExecution.publicationFailed = true; console.warn('[task-host] final publication unconfirmed:', error instanceof Error ? error.message : String(error)); confirmed = true; });
                         if (!confirmed)
                             continue;
                     }
@@ -907,9 +1931,11 @@ export class InProcessTaskRuntimeHost {
         finally {
             this.taskHistories.delete(taskId);
             this.permissionModes.delete(taskId);
+            this.preparedSources.delete(taskId);
             this.taskWatchdogs.delete(taskId);
             this.maxToolLoopIterations.delete(taskId);
             this.activeExecutions.delete(taskId);
+            this.pendingExecutionAborts.delete(taskId);
             this.cancellingTaskIds.delete(taskId);
             this.clearPendingAssistantDelta(taskId);
             this.assistantDeltaFlushes.delete(taskId);
@@ -922,7 +1948,7 @@ export class InProcessTaskRuntimeHost {
         }
     }
     async getActiveTasks() {
-        return this.runSourceOperation(() => this.getActiveTasksSourceOwned());
+        return this.#runSourceOperation(() => this.getActiveTasksSourceOwned());
     }
     async getActiveTasksSourceOwned() {
         const refs = await this.inspectActiveTasks();
@@ -946,10 +1972,12 @@ export class InProcessTaskRuntimeHost {
         return tasks[0] ?? null;
     }
     async recoverTask(taskId) {
-        return this.runSourceOperation(() => this.recoverTaskSourceOwned(taskId));
+        return this.#runSourceOperation(() => this.recoverTaskSourceOwned(taskId));
     }
     async recoverTaskSourceOwned(taskId) {
         let current = await this.requireSnapshot(taskId);
+        if (Object.hasOwn(current, 'originalChildPreparation'))
+            return { snapshot: current };
         if (Object.hasOwn(current, 'multiAgentPreparation')) {
             await this.waitForMultiAgentRecovery();
             current = await this.requireSnapshot(taskId);
@@ -976,7 +2004,7 @@ export class InProcessTaskRuntimeHost {
         await this.multiAgentRecovery;
     }
     async abandonMultiAgentPreparation(input) {
-        return this.runSourceOperation(() => this.abandonMultiAgentPreparationSourceOwned(input));
+        return this.#runSourceOperation(() => this.abandonMultiAgentPreparationSourceOwned(input));
     }
     async abandonMultiAgentPreparationSourceOwned(input) {
         if (input.requestSource !== 'scheduler')
@@ -1048,8 +2076,45 @@ export class InProcessTaskRuntimeHost {
     isExecutingForTest(taskId) {
         return this.activeExecutions.has(taskId);
     }
+    async invokeOriginalRunner(execution, snapshot, input) {
+        const population = preparationHostApply(preparationHostGet, hostResourcePopulations, [this]);
+        // Legacy isolated Host tests retain their ABI but obtain no original Main
+        // resource context. Activated Native composition requires a genuine one.
+        if (!population) {
+            // No original Population membership is ever upgraded by this record. Keep
+            // the existing isolated Host return/adoption timing exactly unchanged.
+            preparationHostApply(preparationHostSet, managedRunnerInputs, [input, { host: this, store: this.options.snapshotStore, source: preparationHostApply(preparationHostGet, managedHostSources, [this]), context: null, current: () => { if (this.#sourceClosing || this.#stoppedAcceptingReason || this.activeExecutions.get(snapshot.taskId) !== execution || execution.phase !== 'runner' || execution.controller.signal.aborted)
+                        throw Error('TASK_RUNNER_RESOURCE_CONTEXT_CLOSED'); }, groupCurrent: () => { if (this.#sourceClosing || this.#stoppedAcceptingReason)
+                        throw Error('TASK_MANAGED_GROUP_CLOSED'); } }]);
+            return this.options.runner(input);
+        }
+        let active = true;
+        const local = () => {
+            if (!active || this.#sourceClosing || this.#stoppedAcceptingReason || this.activeExecutions.get(snapshot.taskId) !== execution || execution.phase !== 'runner' || execution.controller.signal.aborted || this.cancellingTaskIds.has(snapshot.taskId))
+                throw Error('TASK_RUNNER_RESOURCE_CONTEXT_CLOSED');
+        };
+        const context = preparationHostFreeze(preparationHostCreate(null));
+        const view = preparationHostFreeze({ kind: 'original_task_runner_resource_context_v1', taskId: snapshot.taskId, sessionId: snapshot.sessionId, executionClass: snapshot.executionScope?.kind === 'goal_turn' ? 'goal_turn' : snapshot.executionScope?.kind === 'artifact_workspace_generation' ? 'canvas_turn' : 'main_turn', populationId: population.identity, ...(readCurrentOriginalRootExecutionContext() === null ? {} : { parentRef: readCurrentOriginalRootExecutionContext() }), assertCurrent: local, assertLocal: local });
+        const custody = createRoomTurnCustody(), fates = this.#physicalExecutions.get(snapshot.taskId)?.fates ?? [];
+        fates.push(custody);
+        local();
+        preparationHostApply(preparationHostSet, taskRunnerResources, [context, { host: this, store: population.store, view, fates }]);
+        preparationHostApply(preparationHostSet, managedRunnerInputs, [input, { host: this, store: population.store, source: preparationHostApply(preparationHostGet, managedHostSources, [this]), context, view, current: local, groupCurrent: () => { if (this.#sourceClosing || this.#stoppedAcceptingReason)
+                    throw Error('TASK_MANAGED_GROUP_CLOSED'); population.current(); } }]);
+        try {
+            await taskRunnerResourceScope.run(context, () => invokeTaskPhysicalSdk(custody, this.options.runner, this.options, [input], fates));
+        }
+        finally {
+            active = false;
+        }
+    }
     async executeTask(taskId) {
         const snapshot = await this.requireSnapshot(taskId);
+        const pendingAbort = this.pendingExecutionAborts.get(taskId);
+        if (pendingAbort !== undefined) {
+            await this.cancelTaskSourceOwned(taskId, pendingAbort);
+            return;
+        }
         if (snapshot.protectedObservationClosure || snapshot.executionProtected)
             throw new Error('SOL_PI_PROTECTED_HISTORY_RESTORE_NOT_READY');
         if (!snapshot.understanding) {
@@ -1126,9 +2191,13 @@ export class InProcessTaskRuntimeHost {
         if (watchdogMs !== undefined)
             watchdogTimer = setTimeout(onWatchdog, Math.min(2 ** 31 - 1, watchdogMs));
         try {
-            if (this.activeExecutions.get(taskId) !== execution || controller.signal.aborted || this.cancellingTaskIds.has(taskId))
+            const lateAbort = this.pendingExecutionAborts.get(taskId);
+            if (lateAbort !== undefined && !controller.signal.aborted)
+                this.requestExecutionAbort(execution, lateAbort);
+            if (this.activeExecutions.get(taskId) !== execution || this.cancellingTaskIds.has(taskId))
                 return;
-            await this.options.runner({
+            controller.signal.throwIfAborted();
+            await this.invokeOriginalRunner(execution, snapshot, {
                 taskId,
                 sessionId: snapshot.sessionId,
                 prompt: snapshot.prompt,
@@ -1143,14 +2212,15 @@ export class InProcessTaskRuntimeHost {
                     if (this.activeExecutions.get(taskId) !== execution || execution.phase !== 'runner' || controller.signal.aborted || this.cancellingTaskIds.has(taskId))
                         throw Error('SOL_PI_DESKTOP_EXECUTION_EXPIRED');
                 }, {
-                    run: work => this.runSourceOperation(work, taskId),
-                    write: (work, confirmed) => this.recordSourcePersistence(work, confirmed),
+                    run: work => this.#runSourceOperation(work, taskId),
+                    write: (work, confirmed) => this.#recordSourcePersistence(work, confirmed),
                 }),
                 permissionMode: this.permissionModes.get(taskId),
                 maxToolLoopIterations: this.maxToolLoopIterations.get(taskId),
                 executionScope: snapshot.executionScope,
                 emitRuntimeEvent: (event) => this.activeExecutions.get(taskId) === execution ? this.appendRuntimeEvent(taskId, event) : Promise.resolve(),
                 emitUsage: (usage) => this.appendUsage(taskId, execution, usage),
+                askUser: (input, signal) => this.askExecutionUser(taskId, execution, input, signal),
             });
             controller.signal.throwIfAborted();
             if (policy?.deliveryRepair === 'explicit' && snapshot.multiAgentPreparation
@@ -1179,7 +2249,7 @@ export class InProcessTaskRuntimeHost {
                     if (policy?.deliveryRepair === 'explicit')
                         throw new Error('needs_explicit_followup');
                     // Retry once with a resume prompt
-                    await this.options.runner({
+                    await this.invokeOriginalRunner(execution, snapshot, {
                         taskId,
                         sessionId: snapshot.sessionId,
                         prompt: '你之前的执行遗漏了部分交付物。请回顾用户原始请求，继续完成所有尚未生成的产物。',
@@ -1246,7 +2316,10 @@ export class InProcessTaskRuntimeHost {
                 ],
                 reason: message,
             };
-            await this.appendEvent(taskId, { type: 'error', message }, { runtimeOrigin: true });
+            await this.appendEvent(taskId, { type: 'error', message,
+                ...(isModelTextRepetitionError(executionError)
+                    ? { retryable: false, code: 'MODEL_TEXT_REPETITION_DETECTED' } : {}),
+            }, { runtimeOrigin: true });
             await this.updateSnapshot(taskId, { status: 'failed', salvage }, execution);
             await this.clearSourceActiveTask(taskId);
             this.closeSubscribers(taskId);
@@ -1289,14 +2362,21 @@ export class InProcessTaskRuntimeHost {
             const latest = await delivery.wait(this.requireSnapshot(taskId));
             delivery.assertActive();
             delivery.record = { ...delivery.record, stage: 'verify' };
-            verified = await delivery.wait(this.deliveryVerifier.verify(latest, {
+            const verifierOptions = {
                 signal: delivery.controller.signal, deadline, trackPending: raw => {
                     delivery.readerStarted = true;
                     delivery.record = { ...delivery.record, readerCleanup: 'pending' };
                     delivery.track(raw);
                 },
                 artifactEvidence: this.options.aheGuards?.artifactEvidence === true,
-            }));
+            };
+            const workerBirth = this.beginDeliveryWorker(taskId, latest, verifierOptions);
+            try {
+                verified = await delivery.wait(verifyOriginalTaskHostDelivery(this.#originalDeliveryVerifier, latest, verifierOptions, workerBirth?.ticket));
+            }
+            finally {
+                workerBirth?.seal();
+            }
             // verify only resolves after the actual Worker exit and file checks; its
             // separate physical receipt remains owned through every exceptional path.
             delivery.assertActive();
@@ -1472,7 +2552,10 @@ export class InProcessTaskRuntimeHost {
         })
             .catch(error => console.warn('[task-host] cancellation decision failed; host not aborted:', error instanceof Error ? error.message : String(error)));
     }
-    async resolveContextHistory(currentTaskId, context) {
+    async #resolveContextHistory(currentTaskId, context) {
+        const owned = this.options.resolveOwnedHistory ? await this.invokePhysicalConsumer(currentTaskId, this.options.resolveOwnedHistory, this.options, [currentTaskId, context]) : undefined;
+        if (owned)
+            return owned;
         if (!context) {
             return { history: [] };
         }
@@ -1484,6 +2567,8 @@ export class InProcessTaskRuntimeHost {
                 skipped.push({ taskId, reason: 'self' });
                 continue;
             }
+            if (this.options.assertHistoryRead)
+                await this.invokePhysicalConsumer(currentTaskId, this.options.assertHistoryRead, this.options, [taskId, context.threadId]);
             try {
                 const snapshot = await this.options.snapshotStore.recoverTask(taskId);
                 if (!snapshot) {
@@ -1498,6 +2583,8 @@ export class InProcessTaskRuntimeHost {
                 skipped.push({ taskId, reason: 'invalid' });
             }
         }
+        if (this.options.onHistoryLoaded)
+            await this.invokePhysicalConsumer(currentTaskId, this.options.onHistoryLoaded, this.options, [currentTaskId, snapshots, context.threadId]);
         const built = buildHistoryFromTaskSnapshots(snapshots, { currentTaskId });
         const threadId = normalizeContextId(context.threadId);
         return {
@@ -1515,6 +2602,10 @@ export class InProcessTaskRuntimeHost {
     }
     async appendRuntimeEvent(taskId, event) {
         this.throwRuntimeEventError(taskId);
+        if (event.type === 'ui_preview') {
+            // render_ui / a2ui removed in simplification Phase 1: transient UI previews are dropped.
+            return;
+        }
         const health = this.activeExecutions.get(taskId)?.health;
         if (event.type === 'tool_finished') {
             health?.resume(`managed:${event.invocationId}`);
@@ -1554,7 +2645,7 @@ export class InProcessTaskRuntimeHost {
             throw Error('SOL_PI_DESKTOP_EXECUTION_EXPIRED');
         const inputTokens = normalizeUsageValue(usage.inputTokens);
         const outputTokens = normalizeUsageValue(usage.outputTokens);
-        return this.runSourceOperation(() => this.appendEvent(taskId, { type: 'usage_recorded', inputTokens, outputTokens }, { runtimeOrigin: true, execution }), taskId);
+        return this.#runSourceOperation(() => this.appendEvent(taskId, { type: 'usage_recorded', inputTokens, outputTokens }, { runtimeOrigin: true, execution }), taskId);
     }
     bufferAssistantDelta(taskId, event) {
         let pending = this.pendingAssistantDeltas.get(taskId);
@@ -1683,9 +2774,15 @@ export class InProcessTaskRuntimeHost {
         return false;
     }
     async recoverStaleRunningTask(snapshot) {
+        if (Object.hasOwn(snapshot, 'originalChildPreparation'))
+            return snapshot;
         if (snapshot.status !== 'running')
             return snapshot;
         const taskId = snapshot.taskId;
+        // Fast path: a live execution owns this task, so polling reads must not
+        // queue behind (and congest) its mutation chain. Re-checked in the queue.
+        if (this.activeExecutions.has(taskId) || this.executionPromises.has(taskId))
+            return snapshot;
         let recovered = false;
         await this.enqueueMutation(taskId, async () => {
             // An earlier async read can return running after this execution completed.
@@ -1760,7 +2857,7 @@ export class InProcessTaskRuntimeHost {
             }
             const next = {
                 ...snapshot,
-                status: event.type === 'task_cancelled' ? 'cancelled' : snapshot.status,
+                status: event.type === 'task_cancelled' ? 'cancelled' : event.type === 'needs_user' ? 'waiting_user' : event.type === 'question_resolved' && snapshot.status === 'waiting_user' ? 'running' : snapshot.status,
                 events: [...snapshot.events, event],
                 result: nextResult,
                 salvage: event.type === 'salvage' ? event.salvage : snapshot.salvage,
@@ -1848,11 +2945,19 @@ export class InProcessTaskRuntimeHost {
                 .catch(() => undefined)
                 .then(() => new Promise(resolve => setImmediate(resolve)))
                 .then(async () => {
+                const fact = { host: this, active: true, receipt: Object.freeze({}),
+                    taskId: input.taskId, eventIndex: input.eventIndex, event: input.event, snapshot: input.snapshot, audit: structuredClone(nativePersistedAudit(input)) };
+                nativePersistedEventFacts.set(input, fact);
                 try {
-                    await this.options.onPersistedEvent?.(input);
+                    if (this.options.onPersistedEvent)
+                        await this.invokePhysicalConsumer(input.taskId, this.options.onPersistedEvent, this.options, [input]);
                 }
                 catch (error) {
+                    this.#sourceCloseFailures.push(error);
                     console.warn('[task-host] persisted event consumer failed:', error instanceof Error ? error.message : String(error));
+                }
+                finally {
+                    fact.active = false;
                 }
             })
                 .finally(() => {
@@ -1888,15 +2993,15 @@ export class InProcessTaskRuntimeHost {
         if (!source)
             throw new Error('SOL_PI_GROUP_REFERENCE_AUTHORIZATION_UNAVAILABLE');
         const initial = source.inspectGroupObservationReference(ticket);
-        const admittedWhileClosing = this.sourceClosing;
-        return this.runSourceOperation(() => this.publishGroupObservationReferenceSourceOwned(ticket, admittedWhileClosing), initial.taskId);
+        const admittedWhileClosing = this.#sourceClosing;
+        return this.#runSourceOperation(() => this.publishGroupObservationReferenceSourceOwned(ticket, admittedWhileClosing), initial.taskId);
     }
     async publishGroupObservationReferenceSourceOwned(ticket, admittedWhileClosing) {
         const source = this.options.groupObservationSource;
         if (!source)
             throw new Error('SOL_PI_GROUP_REFERENCE_AUTHORIZATION_UNAVAILABLE');
         const initial = source.inspectGroupObservationReference(ticket);
-        const assertTail = () => { if (admittedWhileClosing && !this.isOriginalSourceTail(initial.taskId))
+        const assertTail = () => { if (admittedWhileClosing && !this.#isOriginalSourceTail(initial.taskId))
             throw Error('task_source_closing'); };
         await this.enqueueMutation(initial.taskId, async () => {
             assertTail();
@@ -1913,11 +3018,11 @@ export class InProcessTaskRuntimeHost {
             // The canonical native sidecar has one writer. Never rewrite it from a stale
             // load merely to publish protection in another task's journal.
             if (facts.taskId !== facts.canonicalTaskId)
-                await this.recordSourcePersistence(() => this.options.snapshotStore.observations.save(facts.taskId, facts.closure));
+                await this.#recordSourcePersistence(() => this.options.snapshotStore.observations.save(facts.taskId, facts.closure));
             source.inspectGroupObservationReference(ticket);
             assertTail();
             await this.saveSnapshot({ ...current, protectedObservationClosure: mergeProtectedObservationClosures(current.protectedObservationClosure, facts.closure) }, current);
-            await this.recordSourcePersistence(() => source.commitGroupObservationReference(ticket));
+            await this.#recordSourcePersistence(() => source.commitGroupObservationReference(ticket));
             if (execution && this.activeExecutions.get(facts.taskId) === execution) {
                 if (execution.publicationCanonicalTaskId && execution.publicationCanonicalTaskId !== facts.canonicalTaskId)
                     throw Error('task_host_final_canonical_changed');
@@ -1928,9 +3033,9 @@ export class InProcessTaskRuntimeHost {
     async persistObservationSnapshot(taskId, execution, observed) {
         if (this.activeExecutions.get(taskId) !== execution || execution.controller.signal.aborted)
             throw new Error('SOL_PI_DESKTOP_EXECUTION_EXPIRED');
-        return this.runSourceOperation(async () => {
+        return this.#runSourceOperation(async () => {
             if (!this.options.snapshotStore.observations.publishCanonicalFacts(taskId, observed)) {
-                await this.recordSourcePersistence(() => this.options.snapshotStore.observations.persistSession(taskId, observed));
+                await this.#recordSourcePersistence(() => this.options.snapshotStore.observations.persistSession(taskId, observed));
             }
             await this.enqueueMutation(taskId, async () => {
                 if (this.activeExecutions.get(taskId) !== execution || execution.controller.signal.aborted)
@@ -1959,7 +3064,7 @@ export class InProcessTaskRuntimeHost {
         execution.publication = { canonicalTaskId, ticket, notify };
         execution.publicationWrite = undefined;
     }
-    async recordSourcePersistence(write, confirmedRejection) {
+    async #recordSourcePersistence(write, confirmedRejection) {
         let original;
         // Store diagnostics and injected IO callbacks are external observers, not
         // continuations entitled to borrow the Host's admitted ingress scope.
@@ -1969,22 +3074,23 @@ export class InProcessTaskRuntimeHost {
         }
         catch (error) {
             if (!original || !confirmedRejection?.(original))
-                this.sourceCloseFailures.push(error);
+                this.#sourceCloseFailures.push(error);
             throw error;
         }
     }
     clearSourceActiveTask(taskId) {
-        return this.recordSourcePersistence(() => this.options.snapshotStore.clearActiveTask(taskId));
+        return this.#recordSourcePersistence(() => this.options.snapshotStore.clearActiveTask(taskId));
     }
     async saveSnapshot(snapshot, expectedPrevious) {
         const execution = this.activeExecutions.get(snapshot.taskId);
         if (execution?.publication)
             execution.publicationWrite = undefined;
-        const raw = this.recordSourcePersistence(() => execution?.publication
+        const raw = this.#recordSourcePersistence(() => execution?.publication
             ? this.options.snapshotStore.saveWithReceipt(snapshot, expectedPrevious)
             : this.options.snapshotStore.save(snapshot, expectedPrevious));
         execution?.delivery?.track(raw.then(() => undefined));
         const receipt = await raw;
+        this.#continuitySnapshots.set(snapshot.taskId, structuredClone(snapshot));
         if (execution && this.activeExecutions.get(snapshot.taskId) === execution && receipt)
             execution.publicationWrite = receipt;
         if (this.activeExecutions.has(snapshot.taskId))
@@ -2009,7 +3115,7 @@ export class InProcessTaskRuntimeHost {
         const questionEvent = [...snapshot.events]
             .reverse()
             .find((event) => event.type === 'needs_user');
-        if (questionEvent) {
+        if (questionEvent && !snapshot.events.some(event => event.type === 'question_resolved' && event.questionId === questionEvent.question.questionId)) {
             this.questions.publish(questionEvent.question);
         }
     }
@@ -2030,6 +3136,8 @@ export class InProcessTaskRuntimeHost {
     }
     pushLiveEvent(taskId, event, eventIndex, sourceDataEpoch) {
         for (const subscriber of this.subscribers.get(taskId) ?? []) {
+            if (event.type === 'ui_preview' && !subscriber.livePreviews)
+                continue;
             subscriber.push({ taskId, eventIndex, sourceDataEpoch, event });
         }
     }
@@ -2064,7 +3172,33 @@ function isValidContextSnapshot(snapshot) {
         && typeof snapshot.updatedAt === 'number'
         && typeof snapshot.status === 'string';
 }
+// Core and Desktop have separate compile roots; the history test pins this protocol to Desktop's public predicate.
+function isTaskExecutionInterruption(message) {
+    return message === 'app_shutdown' || message === 'multi_agent_prepare_interrupted';
+}
 function formatAssistantContext(snapshot) {
+    const progress = formatAssistantProgressContext(snapshot);
+    // Recognize only exact persisted interruption codes, not localized or substring matches.
+    const lastError = [...snapshot.events].reverse().find((event) => event.type === 'error');
+    if (snapshot.status !== 'failed' || !isTaskExecutionInterruption(lastError?.message))
+        return progress;
+    const resolved = new Set();
+    for (let index = snapshot.events.length - 1; index >= 0; index--) {
+        const event = snapshot.events[index];
+        if (event.type === 'question_resolved')
+            resolved.add(event.questionId);
+        if (event.type !== 'needs_user')
+            continue;
+        const question = event.question;
+        // Never promote another task's question, an approval, or an older question.
+        if (question.taskId !== snapshot.taskId || question.kind !== 'freeform' || resolved.has(question.questionId))
+            return progress;
+        return ['上一轮执行已中断，以下问题尚未收到用户回答：', question.prompt,
+            ...(question.choices ?? []).map(choice => `- ${choice.label}`), '此前进展：', progress].join('\n');
+    }
+    return progress;
+}
+function formatAssistantProgressContext(snapshot) {
     const explicitSummary = snapshot.result?.summary?.trim();
     if (explicitSummary) {
         return explicitSummary;

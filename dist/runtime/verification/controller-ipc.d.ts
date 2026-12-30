@@ -9,6 +9,12 @@ export declare function startControllerIpc(options: {
 }): Promise<{
     close(): Promise<void>;
 }>;
+/** Original local transport bookkeeping only; this is not daemon, guest,
+ * installed Main, engine-quiescence or resource-permit authorization. */
+export declare function readOriginalControllerIpcPhysicalFate(originalCall: unknown): Readonly<{
+    waitKnown(): Promise<void>;
+    assertKnown(): void;
+}>;
 export declare function callControllerIpc(socketPath: string, body: Buffer, options?: {
     timeoutMs?: number;
     signal?: AbortSignal;

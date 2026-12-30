@@ -3,7 +3,11 @@ import type { ModelAdapter, Message, ToolDefinition, StreamChunk } from '../../t
 import type { ModelCapabilities, StreamOptions } from '../runtime/model-capabilities.js';
 import { type OpenAIAdapterInit } from '../providers/model-harness-profile.js';
 export declare class OpenAIAdapter implements ModelAdapter {
-    client: OpenAI;
+    private clientInstance?;
+    private createClient;
+    get client(): OpenAI;
+    set client(value: OpenAI);
+    private readonly credentialResolver?;
     private readonly apiKey;
     private readonly resolvedHeaders?;
     private readonly kimiCodingHeadersApplied;
@@ -21,7 +25,7 @@ export declare class OpenAIAdapter implements ModelAdapter {
     getOwnedHarnessProfileId(): OpenAIAdapterInit['harnessContext']['profile']['id'] | undefined;
     getCapabilities(): Readonly<ModelCapabilities>;
     dispose(): void;
-    cloneWithModel(newWireModel: string): OpenAIAdapter;
+    cloneWithModel(requestedModel: string): OpenAIAdapter;
     stream(messages: Message[], tools: ToolDefinition[], systemPrompt: string, options?: StreamOptions): AsyncIterable<StreamChunk>;
     /** Host request planning only. Strict signed transcripts have no preview path. */
     getObservationRequestPreview(messages: Message[], tools: ToolDefinition[], systemPrompt: string, options?: StreamOptions): {

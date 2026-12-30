@@ -37,7 +37,9 @@ function validatePromotion(reader, item) {
         fail('promotion_member');
 }
 function validateSource(reader) {
-    let highWater = 0, sequenceRows = 0, sequenceName, sequenceValue;
+    const productJournals = ['assistant_launch_confirmation_history', 'assistant_launch_events'], productHighWater = new Map();
+    let highWater = 0, calendarHighWater = 0;
+    const sequences = new Map();
     for (const table of reader.tables)
         for (const item of reader.rows(table)) {
             validateCapturedLoopOrdinaryRow(reader, item);
@@ -60,14 +62,29 @@ function validateSource(reader) {
                     fail('export_source');
                 highWater = Math.max(highWater, record.sequence);
             }
+            if (productJournals.includes(table))
+                productHighWater.set(table, Math.max(productHighWater.get(table) ?? 0, Number(item.value.sequence)));
+            if (table === 'assistant_calendar_generations')
+                calendarHighWater = Math.max(calendarHighWater, Number(item.value.id));
             if (table === 'sqlite_sequence') {
-                sequenceRows++;
-                sequenceName = item.value.name;
-                sequenceValue = item.value.seq;
+                if (typeof item.value.name !== 'string' || typeof item.value.seq !== 'number' || sequences.has(item.value.name))
+                    fail('export_sequence');
+                sequences.set(item.value.name, item.value.seq);
             }
         }
-    if (highWater === 0 ? sequenceRows !== 0 : sequenceRows !== 1 || sequenceName !== 'loop_artifact_exports' || sequenceValue !== highWater)
+    if (highWater === 0 ? sequences.has('loop_artifact_exports') : sequences.get('loop_artifact_exports') !== highWater)
         fail('export_sequence');
+    const calendarSequence = sequences.get('assistant_calendar_generations');
+    if (calendarSequence !== undefined && (!reader.tables.includes('assistant_calendar_generations') || calendarSequence < calendarHighWater) || calendarHighWater > 0 && calendarSequence === undefined)
+        fail('calendar_sequence');
+    for (const table of productJournals) {
+        const sequence = sequences.get(table), maximum = productHighWater.get(table) ?? 0;
+        if (sequence !== undefined && (!reader.tables.includes(table) || sequence < maximum) || maximum > 0 && sequence === undefined)
+            fail('assistant_launch_sequence');
+    }
+    for (const name of sequences.keys())
+        if (!['loop_artifact_exports', 'assistant_calendar_generations', ...productJournals].includes(name))
+            fail('export_sequence');
     validateCapturedLoopConstraintChains(reader);
     if (reader.tables.includes('loop_runs'))
         for (const run of reader.rows('loop_runs')) {

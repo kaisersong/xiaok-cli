@@ -1,4 +1,4 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type MetadataCapacityAllocation } from './metadata-capacity-protocol.js';
 import type { createSharedCapacityLedger, CapacityMetadataEntry } from './shared-capacity-ledger.js';
 import type { MetadataWriteContext } from './capacity-ledger-command-dispatch.js';

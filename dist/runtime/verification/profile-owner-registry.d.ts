@@ -1,5 +1,5 @@
 import { type KSwarmHostSubject } from './kswarm-host-subject.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import type { ControllerPeer } from './controller-public-daemon.js';
 import type { ValidationMaterialInvocation } from './product-material-authorization.js';
 import type { VerificationOwner } from './proof-authority.js';
@@ -36,6 +36,16 @@ export interface ProfileCapacityOwnerFacts {
     readonly invocation: Readonly<ValidationMaterialInvocation>;
 }
 export declare function readProfileCapacityOwnerBinding(binding: object, database: Database): Readonly<ProfileCapacityOwnerFacts>;
+interface ProfileRow {
+    uid: number;
+    account_id: string;
+    profile_id: string;
+    state: string;
+}
+/** Original profile allocation only. No publication, writer fence, business
+ * owner or resource grant is created by reserving this metadata in the caller's
+ * existing owner transaction. The controller supplies its authenticated data. */
+export declare function reservePendingVerificationProfile(db: Database, principal: Readonly<ProfilePrincipal>): Readonly<ProfileRow>;
 export declare function parseOwnerEnrollment(raw: OwnerEnrollment): Readonly<OwnerEnrollment>;
 /** Private service composition only. Native OS identity, authorization and fixed-path
  * durable publication ports must be supplied by the installed authority. */
@@ -57,3 +67,4 @@ export declare function createProfileOwnerRegistry(options: {
     resolveOwner(rawPeer: ControllerPeer, raw: Pick<VerificationOwner, "ownerKind" | "ownerId">): Readonly<VerificationOwner>;
     getProfile(rawPeer: ControllerPeer): Readonly<PublicProfileIndex>;
 }>;
+export {};

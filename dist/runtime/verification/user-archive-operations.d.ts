@@ -1,6 +1,6 @@
 import { type createDockerRunner } from '../isolated-execution/docker-runner.js';
 import type { QuiescenceAuthority } from '../isolated-execution/physical-quiescence.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type ArchiveOperationReview, type ArchiveResourceReview } from './archive-operation-review.js';
 import { type createVerificationCompletionComposition } from './completion-composition.js';
 import { type createExecutionTranscriptStore, type ExecutionTranscriptManifest } from './execution-transcripts.js';

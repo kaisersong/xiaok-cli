@@ -1,7 +1,7 @@
 import type { ExecutionWriteContext } from './execution-command-dispatch.js';
 import { type createApprovedProtectedSourceReader } from './approved-protected-source-reader.js';
 import { type VerificationOperationRequestObservation } from './verification-operation-request.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type createVerificationCompletionComposition } from './completion-composition.js';
 import { type createControllerMaterialPipeline } from './material-pipeline.js';
 import { type createDockerRunner } from '../isolated-execution/docker-runner.js';
@@ -80,7 +80,7 @@ export declare function createApprovedVerificationOperations(input: {
         runNonce: `${string}-${string}-${string}-${string}-${string}`;
     }>>;
     dispatch(payload: unknown, peer: ControllerPeer, signal: AbortSignal): Promise<Readonly<{
-        currentVerification: "unavailable" | "valid" | "needs_revalidation";
+        currentVerification: "valid" | "unavailable" | "needs_revalidation";
         sourceRun?: Readonly<{
             sourceRunId: string;
             runNonce: string;

@@ -1,6 +1,6 @@
 import { type SharedCapacityWriteContext } from './shared-capacity-command-dispatch.js';
 import { type MetadataWriteContext } from './capacity-ledger-command-dispatch.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 export declare function assertSharedCapacityLedgerDatabase(ledger: object, database: Database, authorityId: string): void;
 export declare function assertSharedCapacityLedgerAuthority(ledger: object, authority: object): void;
 export declare const SHARED_CAPACITY_PARTITIONS: Readonly<{
@@ -167,6 +167,7 @@ export declare function createSharedCapacityLedger(authority: object): Readonly<
     }>;
     querySessionAttribution(raw: CapacityAttributionInput): Readonly<CapacityAttributionRecord> | undefined;
     bindOwner(binding: object): CapacityOwner;
+    bindOwners(bindings: readonly object[]): readonly CapacityOwner[];
     reserve(token: CapacityOwner, raw: CapacityProposal): Readonly<{
         record: Readonly<CapacityRecord>;
         created: false;

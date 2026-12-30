@@ -63,11 +63,11 @@ export declare function readInstalledMetadataClosure(lifetime: InstalledControll
             state: "active";
         }>[];
         enrollmentPopulation: readonly (Readonly<{
-            table: "obligations" | "verification_profiles" | "verification_registered_owners" | "verification_registered_invocations" | "owner_enrollment_invocation_receipts" | "owner_enrollment_goal_sessions" | "owner_enrollment_intents" | "owner_enrollment_loop_subjects" | "owner_enrollment_intent_contracts" | "owner_enrollment_kswarm_subjects" | "verification_storage_features" | "owner_enrollment_challenges" | "owner_enrollment_requests" | "verification_owners" | "mandatory_observation_checks" | "verification_owner_dependencies" | "owner" | "dependencies" | "registered" | "profile" | "invocations" | "receipts" | "subject" | "storageFeature";
+            table: "owner" | "obligations" | "verification_profiles" | "verification_registered_owners" | "verification_registered_invocations" | "owner_enrollment_invocation_receipts" | "owner_enrollment_goal_sessions" | "owner_enrollment_intents" | "owner_enrollment_loop_subjects" | "owner_enrollment_intent_contracts" | "owner_enrollment_kswarm_subjects" | "verification_storage_features" | "owner_enrollment_challenges" | "owner_enrollment_requests" | "verification_owners" | "mandatory_observation_checks" | "verification_owner_dependencies" | "dependencies" | "registered" | "profile" | "invocations" | "receipts" | "subject" | "storageFeature";
             present: false;
             masterCells: readonly Readonly<Record<string, CapturedSqliteCell>>[];
         }> | Readonly<{
-            table: "obligations" | "verification_profiles" | "verification_registered_owners" | "verification_registered_invocations" | "owner_enrollment_invocation_receipts" | "owner_enrollment_goal_sessions" | "owner_enrollment_intents" | "owner_enrollment_loop_subjects" | "owner_enrollment_intent_contracts" | "owner_enrollment_kswarm_subjects" | "verification_storage_features" | "owner_enrollment_challenges" | "owner_enrollment_requests" | "verification_owners" | "mandatory_observation_checks" | "verification_owner_dependencies" | "owner" | "dependencies" | "registered" | "profile" | "invocations" | "receipts" | "subject" | "storageFeature";
+            table: "owner" | "obligations" | "verification_profiles" | "verification_registered_owners" | "verification_registered_invocations" | "owner_enrollment_invocation_receipts" | "owner_enrollment_goal_sessions" | "owner_enrollment_intents" | "owner_enrollment_loop_subjects" | "owner_enrollment_intent_contracts" | "owner_enrollment_kswarm_subjects" | "verification_storage_features" | "owner_enrollment_challenges" | "owner_enrollment_requests" | "verification_owners" | "mandatory_observation_checks" | "verification_owner_dependencies" | "dependencies" | "registered" | "profile" | "invocations" | "receipts" | "subject" | "storageFeature";
             present: true;
             masterCells: readonly Readonly<Record<string, CapturedSqliteCell>>[];
             schema: readonly {
@@ -96,7 +96,7 @@ export declare function readInstalledMetadataClosure(lifetime: InstalledControll
             sources: readonly Readonly<{
                 sourceId: string;
                 snapshotHash: string;
-                family: "file" | "goal" | "loop" | "kswarm" | "groups" | "session" | "artifact" | "writer-lock" | "codex";
+                family: "file" | "goal" | "loop" | "kswarm" | "groups" | "budget" | "broker" | "session" | "artifact" | "timed" | "writer-lock" | "codex";
             }>[];
             digest: string;
             relationCount: number;
@@ -120,4 +120,6 @@ export declare function readInstalledMetadataClosure(lifetime: InstalledControll
     unresolved: Unresolved[];
 }>;
 export declare function checkInstalledMetadataClosure(lifetime: InstalledControllerLifetime, handle: object): Promise<void>;
+/** Exact original capture linkage, never a caller-provided closure DTO. */
+export declare function assertInstalledMetadataClosureCapture(lifetime: InstalledControllerLifetime, handle: object, owner: object, token: object): void;
 export {};

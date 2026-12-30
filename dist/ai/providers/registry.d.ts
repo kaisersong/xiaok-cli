@@ -1,4 +1,7 @@
-import type { ProviderModelVariant, ProviderProfile } from './types.js';
+import type { ProviderConfig, ProviderModelVariant, ProviderProfile } from './types.js';
+/** Explicitly maintained; the clock must never silently change user model access. */
+export declare const MODEL_CATALOG_YEAR = 2026;
+export declare const GLM_CODING_BASE_URL = "https://open.bigmodel.cn/api/coding/paas/v4";
 export declare function getProviderProfile(providerId: string): ProviderProfile | undefined;
 export declare function resolveProviderModelVariant(profile: ProviderProfile, wireModel: string): ProviderModelVariant | undefined;
 /**
@@ -19,3 +22,5 @@ export declare function resolveProviderModelVariant(profile: ProviderProfile, wi
 export declare function findCatalogModel(profile: ProviderProfile | undefined, modelId: string, wireModel: string): ProviderModelVariant | undefined;
 export declare function getProviderModelVariant(providerId: string, wireModel: string): ProviderModelVariant | undefined;
 export declare function listProviderProfiles(): ProviderProfile[];
+/** Catalog choices use the configured transport. Explicit model names still work as supplied. */
+export declare function getAvailableProviderModels(profile: ProviderProfile, provider?: ProviderConfig): ProviderModelVariant[] | undefined;

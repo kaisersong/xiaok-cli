@@ -174,14 +174,6 @@
       "line": 3,
       "count": 1
     },
-    "1d68ce31e07295c470333cc4f00cf9e3de4cb3d24ad34124d56893148db402b3": {
-      "path": "desktop/renderer/src/components/settings/DesktopDiscordSettingsPanel.tsx",
-      "rule": "unresolved-import",
-      "source": "import { openExternal } from '../../openExternal'",
-      "message": "unresolved-import: ../../openExternal",
-      "line": 3,
-      "count": 1
-    },
     "1da737f0909370fee688d9f11a5d37239bfe86e778c38eab7ee8c108106e88dd": {
       "path": "desktop/renderer/src/hooks/useThreadSseEffect.ts",
       "rule": "unresolved-import",
@@ -206,14 +198,6 @@
       "line": 13,
       "count": 1
     },
-    "260323eb105ce1bc3ae14e0193efb3c0e04185b0db55dbe044c7ce32311fbe89": {
-      "path": "desktop/renderer/src/components/settings/DesktopQQBotSettingsPanel.tsx",
-      "rule": "unresolved-import",
-      "source": "import { openExternal } from '../../openExternal'",
-      "message": "unresolved-import: ../../openExternal",
-      "line": 3,
-      "count": 1
-    },
     "2669aedf1c14006a70aabbbe4deff856dba4e6f0df6ff3c7879c2133dd95cc14": {
       "path": "desktop/renderer/src/hooks/useSseDispatch.ts",
       "rule": "unresolved-import",
@@ -236,14 +220,6 @@
       "source": "import { checkBridgeAvailable, bridgeClient, type ModuleStatus } from '../../api-bridge'",
       "message": "unresolved-import: ../../api-bridge",
       "line": 10,
-      "count": 1
-    },
-    "29f6dd21ca4cb81e6bedf7e4a9ecb7b752e1eed85ce33eaec602e34363e35851": {
-      "path": "desktop/renderer/src/components/settings/DesktopWeixinSettingsPanel.tsx",
-      "rule": "unresolved-import",
-      "source": "import { PillToggle } from '../shared'",
-      "message": "unresolved-import: ../shared",
-      "line": 17,
       "count": 1
     },
     "2aecc6ecc051d5691f023d0af9dcf329e8b72e8ceb1e98c93a84d3b94cbcc851": {
@@ -292,14 +268,6 @@
       "source": "import { emitStreamDebug } from '../streamDebug'",
       "message": "unresolved-import: ../streamDebug",
       "line": 6,
-      "count": 1
-    },
-    "3b855761b12bac016829f0c44f099249d5bdaef100218987516abd3392459ec7": {
-      "path": "desktop/renderer/src/components/a2ui/A2uiSurfaceRenderer.tsx",
-      "rule": "cross-layer-private-import",
-      "source": "import type { A2UIComponent, A2UIMessage } from '../../../../../src/a2ui/index.js';",
-      "message": "cross-layer-private-import: ../../../../../src/a2ui/index.js",
-      "line": 2,
       "count": 1
     },
     "3da88a694323417959d3f0f063f0bacf6922c218bb474da1961ed0c286fd748d": {
@@ -396,14 +364,6 @@
       "source": "import type {\n  AgentImportDiscovery,\n  DesktopExportSection,\n  DesktopLogEntry,\n  DesktopLogLevel,\n  DesktopLogQuery,\n  ImportItemKey,\n  ImportSourceKind,\n} from '../shared/desktop'",
       "message": "unresolved-import: ../shared/desktop",
       "line": 21,
-      "count": 1
-    },
-    "4cd03ca51d742a500ea6155c3a526494ae4fa6adfc8d08950c478e11a7097e9e": {
-      "path": "desktop/renderer/src/components/ChatView.tsx",
-      "rule": "cross-layer-private-import",
-      "source": "import { A2UI_MIME_TYPE, isA2UIMimeType } from '../../../../src/a2ui/index.js';",
-      "message": "cross-layer-private-import: ../../../../src/a2ui/index.js",
-      "line": 20,
       "count": 1
     },
     "4d4aaff281bbaac2f40b8f5d6ee745d27b4f2a4641db4c29d86c54fab140c68c": {
@@ -758,14 +718,6 @@
       "line": 7,
       "count": 1
     },
-    "8519b7ed77dcb8931a0e7137dee5cf462330df894c9320e1845c7d44cf350224": {
-      "path": "desktop/renderer/src/components/settings/DesktopQQSettingsPanel.tsx",
-      "rule": "unresolved-import",
-      "source": "import { PillToggle } from '../shared'",
-      "message": "unresolved-import: ../shared",
-      "line": 17,
-      "count": 1
-    },
     "867a02f1e04e2de22f98587c1b6760d91604f4760654d29bb0869487e52f5a17": {
       "path": "desktop/renderer/src/components/TopLevelCopToolBlock.tsx",
       "rule": "unresolved-import",
@@ -795,14 +747,6 @@
       "rule": "unresolved-import",
       "source": "import { Button } from '../shared'",
       "message": "unresolved-import: ../shared",
-      "line": 3,
-      "count": 1
-    },
-    "94ba1756036c10eb77778878664aabf817d9fe92a2b58951b521da9b78b503ed": {
-      "path": "desktop/renderer/src/components/settings/DesktopTelegramSettingsPanel.tsx",
-      "rule": "unresolved-import",
-      "source": "import { openExternal } from '../../openExternal'",
-      "message": "unresolved-import: ../../openExternal",
       "line": 3,
       "count": 1
     },
@@ -836,14 +780,6 @@
       "source": "import { ConfirmDialog, PillToggle } from '../shared'",
       "message": "unresolved-import: ../shared",
       "line": 30,
-      "count": 1
-    },
-    "9f584069238d28a4258a65896062d953e2a905a6c0900694d47ff0447d15bbdc": {
-      "path": "desktop/renderer/src/components/settings/DesktopFeishuSettingsPanel.tsx",
-      "rule": "unresolved-import",
-      "source": "import { PillToggle } from '../shared'",
-      "message": "unresolved-import: ../shared",
-      "line": 14,
       "count": 1
     },
     "a3d0e56bf28ac07be1ef8b4f9eea2556f5cdbf764994c215db0cb44d96db17a3": {
@@ -916,14 +852,6 @@
       "source": "import { bridgeClient, checkBridgeAvailable } from '../../api-bridge'",
       "message": "unresolved-import: ../../api-bridge",
       "line": 11,
-      "count": 1
-    },
-    "af02a8ee1327f30a24c754ace0abae35a51f0e7d93e65d5b66635e205c9fc73d": {
-      "path": "desktop/renderer/src/components/ArtifactStreamBlock.tsx",
-      "rule": "cross-layer-private-import",
-      "source": "import { isA2UIMimeType } from '../../../../src/a2ui/index.js'",
-      "message": "cross-layer-private-import: ../../../../src/a2ui/index.js",
-      "line": 4,
       "count": 1
     },
     "b2b64ebd55bfc6285635f620033cbcd31cf4cd9719acdf89b37890091def9f32": {
@@ -1086,14 +1014,6 @@
       "line": 6,
       "count": 1
     },
-    "df65b04449cb7cb1b6c757e293e9090ba6a2e14df3b261d40ecb88bb0465cfe5": {
-      "path": "desktop/renderer/src/components/settings/DesktopDiscordSettingsPanel.tsx",
-      "rule": "unresolved-import",
-      "source": "import { PillToggle } from '../shared'",
-      "message": "unresolved-import: ../shared",
-      "line": 18,
-      "count": 1
-    },
     "dfad26445d1653431e4153e17e54344f26eb6d038dde2ea9e9b801437de3ed39": {
       "path": "desktop/renderer/src/lib/multi-agent-projection.ts",
       "rule": "cross-layer-private-import",
@@ -1108,14 +1028,6 @@
       "source": "import { bridgeClient, checkBridgeAvailable } from '../../api-bridge'",
       "message": "unresolved-import: ../../api-bridge",
       "line": 17,
-      "count": 1
-    },
-    "e047e15baab28446f53386de19c9a977e97136b4c99bb9a4428eb1451eb82797": {
-      "path": "desktop/renderer/src/components/settings/DesktopTelegramSettingsPanel.tsx",
-      "rule": "unresolved-import",
-      "source": "import { PillToggle } from '../shared'",
-      "message": "unresolved-import: ../shared",
-      "line": 18,
       "count": 1
     },
     "e1deb1efc9ed4746eeb5c29b615ac507a203796195e994aaa446a8c75d7ee41e": {
@@ -1142,28 +1054,12 @@
       "line": 14,
       "count": 1
     },
-    "e80431b3e404d5ee7e196f80c5d96249d0e17621f484c168c2f5ff86dc79df9b": {
-      "path": "desktop/renderer/src/components/ChannelsSettingsContent.tsx",
-      "rule": "unresolved-import",
-      "source": "import { openExternal } from '../openExternal'",
-      "message": "unresolved-import: ../openExternal",
-      "line": 23,
-      "count": 1
-    },
     "e8972bf23fd1e7a31016011172bb7e577d4b4df165133d62029ba582be201e74": {
       "path": "desktop/renderer/src/shared/document-formats.ts",
       "rule": "cross-layer-private-import",
       "source": "import {\n  extensionFromPathLike,\n  getDocumentMimeType,\n} from '../../../../src/runtime/materials/document-formats';",
       "message": "cross-layer-private-import: ../../../../src/runtime/materials/document-formats",
       "line": 12,
-      "count": 1
-    },
-    "ed44ae02b6718439da58dde1bf11db80c0b573bd6ea73522fec985176e37e5fc": {
-      "path": "desktop/renderer/src/components/settings/DesktopQQBotSettingsPanel.tsx",
-      "rule": "unresolved-import",
-      "source": "import { PillToggle } from '../shared'",
-      "message": "unresolved-import: ../shared",
-      "line": 17,
       "count": 1
     },
     "f04c7b61ab07bbae3805f6afe73296b0db10a83f7c46b359df2e0d38c51bba62": {
@@ -1236,14 +1132,6 @@
       "source": "import type { AssistantTurnUi } from '../assistantTurnSegments'",
       "message": "unresolved-import: ../assistantTurnSegments",
       "line": 54,
-      "count": 1
-    },
-    "f854f02868cc450c07dc3d9a68ce8f169a286bb43d6dd5b21b63e4bfca2513fe": {
-      "path": "desktop/renderer/src/components/a2ui/A2uiArtifactRenderer.tsx",
-      "rule": "cross-layer-private-import",
-      "source": "import { validateA2uiMessages, type A2UIMessage } from '../../../../../src/a2ui/index.js';",
-      "message": "cross-layer-private-import: ../../../../../src/a2ui/index.js",
-      "line": 3,
       "count": 1
     },
     "f9802ffa42466007a91e221c447c69da615bce3bfc3d62d225de78998bb63a08": {

@@ -1,11 +1,31 @@
-// ESM-compatible wrapper for nodejieba.
-// nodejieba is a CJS package; use createRequire for ESM compat.
+// Load CommonJS nodejieba through createRequire.
 import { accessSync, constants as fsConstants } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, win32 } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { createLogger } from '../../utils/logger.js';
+import { WORKER_SOURCE, SEGMENTATION_WORKER_READY_DEADLINE_MS, SEGMENTATION_WORKER_CUT_DEADLINE_MS, SEGMENTATION_SYNC_FALLBACK_BUDGET_MS, } from './segment-worker-source.js';
+export { SEGMENTATION_WORKER_READY_DEADLINE_MS, SEGMENTATION_WORKER_CUT_DEADLINE_MS, SEGMENTATION_SYNC_FALLBACK_BUDGET_MS, } from './segment-worker-source.js';
 const require = createRequire(import.meta.url);
+const logger = createLogger('memory:segment', { stderr: false });
 let jieba = null;
 let jiebaLoadFailed = false;
+// Result of the cheap JS-side readability check, cached so CJK-free text does
+// not repeat it. null = not checked yet.
+let dictionariesReadable = null;
+/**
+ * Dictionaries already loaded into a nodejieba instance, per process.
+ *
+ * Keyed by the nodejieba module object so a module-registry reset (vitest
+ * `vi.resetModules`) that re-evaluates this file does not call the ~1s native
+ * `load` again: Node's require cache still hands back the same, already-loaded
+ * nodejieba instance. Lives on globalThis for the same reason.
+ */
+const LOADED_KEY = Symbol.for('xiaok.segment.jiebaLoaded');
+function loadedDictionaries() {
+    const holder = globalThis;
+    return holder[LOADED_KEY] ??= new WeakMap();
+}
 // The five dictionaries cppjieba opens natively.
 const DICT_FILES = {
     dict: 'jieba.dict.utf8',
@@ -67,29 +87,47 @@ export function resolveJiebaDictPaths() {
 export function segmentationAvailable() {
     return getJieba() !== null;
 }
+/** Resolve dictionary paths and verify them from JS; null when unusable. */
+function readableDictionaryPaths() {
+    const paths = resolveJiebaDictPaths();
+    if (paths === null)
+        return null;
+    // Verify every dictionary is readable before handing paths to native code,
+    // because a failed native open calls abort() and cannot be caught here.
+    for (const fileName of Object.values(DICT_FILES)) {
+        accessSync(paths[fileName], fsConstants.R_OK);
+    }
+    return paths;
+}
+function nativeLoadOptions(paths) {
+    return {
+        dict: paths[DICT_FILES.dict],
+        hmmDict: paths[DICT_FILES.hmmDict],
+        userDict: paths[DICT_FILES.userDict],
+        idfDict: paths[DICT_FILES.idfDict],
+        stopWordDict: paths[DICT_FILES.stopWordDict],
+    };
+}
 function getJieba() {
     if (jiebaLoadFailed)
         return null;
     if (!jieba) {
         try {
-            const paths = resolveJiebaDictPaths();
+            const paths = readableDictionaryPaths();
             if (paths === null) {
                 jiebaLoadFailed = true;
+                dictionariesReadable = false;
                 return null;
             }
-            // Verify every dictionary is readable before handing paths to native code,
-            // because a failed native open calls abort() and cannot be caught here.
-            for (const fileName of Object.values(DICT_FILES)) {
-                accessSync(paths[fileName], fsConstants.R_OK);
-            }
+            dictionariesReadable = true;
             const mod = require('nodejieba');
-            mod.load({
-                dict: paths[DICT_FILES.dict],
-                hmmDict: paths[DICT_FILES.hmmDict],
-                userDict: paths[DICT_FILES.userDict],
-                idfDict: paths[DICT_FILES.idfDict],
-                stopWordDict: paths[DICT_FILES.stopWordDict],
-            });
+            const options = nativeLoadOptions(paths);
+            const key = JSON.stringify(options);
+            const loaded = loadedDictionaries();
+            if (loaded.get(mod) !== key) {
+                mod.load(options);
+                loaded.set(mod, key);
+            }
             jieba = mod;
         }
         catch {
@@ -99,35 +137,95 @@ function getJieba() {
     }
     return jieba;
 }
+/**
+ * Whether the dictionaries can be handed to native code, without loading them.
+ * Mirrors the checks getJieba() runs before its native load.
+ */
+function dictionariesAvailable() {
+    if (jieba)
+        return true;
+    if (jiebaLoadFailed)
+        return false;
+    if (dictionariesReadable === null) {
+        try {
+            dictionariesReadable = readableDictionaryPaths() !== null;
+        }
+        catch {
+            dictionariesReadable = false;
+        }
+    }
+    return dictionariesReadable;
+}
 // Regex to match contiguous Chinese character runs
 const CHINESE_RE = /([\u4e00-\u9fff\u3400-\u4dbf]+)/g;
+// Regex to test whether any Chinese character is present (non-global, no lastIndex state).
+const HAS_CHINESE_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/;
+function joinParts(text, cuts) {
+    // Split into alternating non-Chinese and Chinese segments
+    const parts = [];
+    let lastIndex = 0;
+    for (const match of text.matchAll(CHINESE_RE)) {
+        // Non-Chinese portion before this match
+        if (match.index > lastIndex) {
+            parts.push(text.slice(lastIndex, match.index));
+        }
+        // Chinese portion — segment with jieba
+        parts.push(cuts(match[0]).join(' '));
+        lastIndex = match.index + match[0].length;
+    }
+    // Trailing non-Chinese portion
+    if (lastIndex < text.length) {
+        parts.push(text.slice(lastIndex));
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+// Whether nodejieba's native binding can be loaded, without loading any dictionary.
+// nodejieba's index.js only requires its binding lazily (inside load()/cut()), so
+// require('nodejieba') alone does not prove it; require the binding at the same
+// path nodejieba uses (shared require cache, so no second dlopen later).
+let nativeBindingLoadable = null;
+function nativeBindingAvailable() {
+    if (jieba)
+        return true;
+    if (nativeBindingLoadable === null) {
+        try {
+            require(join(dirname(require.resolve('nodejieba')), 'build', 'Release', 'nodejieba.node'));
+            nativeBindingLoadable = true;
+        }
+        catch {
+            nativeBindingLoadable = false;
+        }
+    }
+    return nativeBindingLoadable;
+}
+/**
+ * Text without Chinese never reaches jieba, so its output does not depend on
+ * the dictionary. Produce it without loading the dictionary: same result as the
+ * jieba path when the dictionaries are readable and the native binding loads,
+ * and the raw text when either is missing (as master's failed getJieba()).
+ * Not covered: readable dictionaries whose native load() then throws — that is
+ * only discovered by loading, which this path exists to avoid.
+ */
+function segmentWithoutChinese(text) {
+    return dictionariesAvailable() && nativeBindingAvailable() ? joinParts(text, () => []) : text;
+}
 /**
  * Segment Chinese text for FTS indexing and querying.
  * Splits into Chinese / non-Chinese segments. Only Chinese segments go
  * through jieba; English words are preserved intact so FTS can match them.
+ *
+ * Synchronous: when the dictionary is not loaded yet and the text contains
+ * Chinese, this loads it on the calling thread (~1s, once per process). Async
+ * callers should use segmentChineseAsync, which never blocks the event loop.
  */
 export function segmentChinese(text) {
+    if (!HAS_CHINESE_RE.test(text))
+        return segmentWithoutChinese(text);
     const j = getJieba();
     if (!j)
         return text;
     try {
-        // Split into alternating non-Chinese and Chinese segments
-        const parts = [];
-        let lastIndex = 0;
-        for (const match of text.matchAll(CHINESE_RE)) {
-            // Non-Chinese portion before this match
-            if (match.index > lastIndex) {
-                parts.push(text.slice(lastIndex, match.index));
-            }
-            // Chinese portion — segment with jieba
-            parts.push(j.cut(match[0]).join(' '));
-            lastIndex = match.index + match[0].length;
-        }
-        // Trailing non-Chinese portion
-        if (lastIndex < text.length) {
-            parts.push(text.slice(lastIndex));
-        }
-        return parts.join(' ').replace(/\s+/g, ' ').trim();
+        return joinParts(text, run => j.cut(run));
     }
     catch {
         return text;
@@ -139,4 +237,198 @@ export function segmentChinese(text) {
  */
 export function segmentQuery(query) {
     return segmentChinese(query);
+}
+const WORKER_KEY = Symbol.for('xiaok.segment.worker');
+function startWorker(entry, options) {
+    const worker = new Worker(WORKER_SOURCE, { eval: true, workerData: { entry, options } });
+    const pending = new Map();
+    let nextId = 0;
+    let waiting = 0;
+    let alive = true;
+    // Set by terminate(): an exit we asked for is not a fallback and is not logged as one.
+    let stopping = false;
+    // Only hold the process open while a caller is waiting on the worker.
+    const hold = () => { if (waiting++ === 0)
+        worker.ref(); };
+    const release = () => { if (--waiting === 0)
+        worker.unref(); };
+    let settleReady;
+    const ready = new Promise(resolve => { settleReady = resolve; });
+    let failure;
+    let isReady = false;
+    const fail = (reason, detail) => {
+        alive = false;
+        if (failure === undefined) {
+            failure = reason;
+            if (!stopping)
+                logger.warn('segmentation worker unavailable; falling back to synchronous segmentation', { reason, ...(detail ? { detail } : {}) });
+        }
+        clearTimeout(readyDeadline);
+        settleReady(false);
+        for (const resolve of pending.values())
+            resolve({ unavailable: true });
+        pending.clear();
+    };
+    const readyDeadline = setTimeout(() => { fail('ready deadline exceeded'); void worker.terminate(); }, SEGMENTATION_WORKER_READY_DEADLINE_MS);
+    readyDeadline.unref();
+    worker.on('message', (message) => {
+        if (message.type === 'ready') {
+            clearTimeout(readyDeadline);
+            isReady = true;
+            settleReady(true);
+        }
+        else if (message.type === 'failed') {
+            fail('load failed', message.error);
+            void worker.terminate();
+        }
+        else if (message.type === 'cut' && message.id !== undefined) {
+            const resolve = pending.get(message.id);
+            pending.delete(message.id);
+            resolve?.(message.cutError === undefined ? { cuts: message.cuts } : { cutError: message.cutError });
+        }
+    });
+    worker.on('error', error => fail('worker error', String(error)));
+    worker.on('exit', () => fail('worker exited'));
+    // Adding a message listener refs the port again, so unref only after setup.
+    worker.unref();
+    return {
+        async whenReady() {
+            hold();
+            try {
+                return await ready;
+            }
+            finally {
+                release();
+            }
+        },
+        failureReason: () => failure,
+        async cut(runs) {
+            if (!alive)
+                return { unavailable: true };
+            hold();
+            let cutDeadline;
+            try {
+                const id = nextId++;
+                return await new Promise(resolve => {
+                    pending.set(id, resolve);
+                    // A cut that never answers marks the worker stuck: drop it and let this and
+                    // every later call fall back to the identical synchronous segmentation.
+                    cutDeadline = setTimeout(() => { fail('cut deadline exceeded'); void worker.terminate(); }, SEGMENTATION_WORKER_CUT_DEADLINE_MS);
+                    worker.postMessage({ id, runs });
+                });
+            }
+            finally {
+                clearTimeout(cutDeadline);
+                release();
+            }
+        },
+        async terminate() { stopping = true; alive = false; clearTimeout(readyDeadline); await worker.terminate(); },
+        describe: () => ({ entry, options, ready: isReady && alive }),
+    };
+}
+/** The per-process segmentation worker, started on first use; null when it cannot start. */
+function segmentationWorker() {
+    const holder = globalThis;
+    if (holder[WORKER_KEY] !== undefined)
+        return holder[WORKER_KEY];
+    let created = null;
+    try {
+        const paths = readableDictionaryPaths();
+        // Same asar rewrite as the dictionaries: in a packaged Electron app the worker
+        // requires the unpacked copy of nodejieba (JS entry + native binding).
+        if (paths !== null)
+            created = startWorker(rewriteAsarPath(require.resolve('nodejieba')), nativeLoadOptions(paths));
+    }
+    catch (error) {
+        logger.warn('segmentation worker could not start; falling back to synchronous segmentation', { reason: 'worker could not start', detail: error instanceof Error ? error.message : String(error) });
+        created = null;
+    }
+    holder[WORKER_KEY] = created;
+    return created;
+}
+/**
+ * Start loading the dictionary off the main thread. Call once the first screen
+ * is up; it returns immediately and never blocks the event loop.
+ */
+export function prewarmSegmentation() {
+    if (jieba || jiebaLoadFailed)
+        return;
+    segmentationWorker();
+}
+/**
+ * Async form of segmentChinese with identical output. Waits for the off-thread
+ * dictionary load when it is still in progress; never loads on the main thread
+ * unless the worker is unavailable.
+ */
+export async function segmentChineseAsync(text) {
+    if (!HAS_CHINESE_RE.test(text))
+        return segmentWithoutChinese(text);
+    if (jieba || jiebaLoadFailed)
+        return segmentChinese(text);
+    const startedAt = Date.now();
+    const worker = segmentationWorker();
+    if (worker && await worker.whenReady()) {
+        const runs = Array.from(text.matchAll(CHINESE_RE), match => match[0]);
+        const reply = await worker.cut(runs);
+        if (reply.cuts) {
+            let index = 0;
+            return joinParts(text, () => reply.cuts[index++]);
+        }
+        // nodejieba threw inside cut(): the sync path returns the raw text then too.
+        if (reply.cutError !== undefined)
+            return text;
+    }
+    // Worker unavailable: same segmentation on the calling thread (never skipped).
+    return segmentChineseFallback(text, worker?.failureReason() ?? 'worker could not start', Date.now() - startedAt);
+}
+/**
+ * The synchronous fallback, timed. The first fallback in a process loads the
+ * dictionary on the calling thread (as master always does); that load and the
+ * time already spent waiting on the worker are logged once, with the reason.
+ */
+function segmentChineseFallback(text, reason, waitedMs) {
+    if (jieba || jiebaLoadFailed)
+        return segmentChinese(text);
+    const loadStartedAt = Date.now();
+    const loaded = getJieba() !== null;
+    const syncLoadMs = Date.now() - loadStartedAt;
+    const details = { reason, waitedMs, syncLoadMs, loaded, budgetMs: SEGMENTATION_SYNC_FALLBACK_BUDGET_MS };
+    if (syncLoadMs > SEGMENTATION_SYNC_FALLBACK_BUDGET_MS)
+        logger.warn('synchronous segmentation fallback load exceeded its budget', details);
+    else
+        logger.warn('synchronous segmentation fallback load finished', details);
+    return segmentChinese(text);
+}
+/**
+ * Read-only view of the segmentation runtime, for the packaged desktop smoke
+ * (#150 M6): it proves the async path loaded nodejieba through the worker from
+ * the packaged app, not from a development node_modules, and did not fall back.
+ */
+export function segmentationRuntimeInfo() {
+    const worker = globalThis[WORKER_KEY];
+    const described = worker ? worker.describe() : null;
+    return {
+        workerEntry: described?.entry ?? null,
+        dictionaryPaths: described?.options ?? null,
+        workerReady: described?.ready ?? false,
+        failureReason: worker?.failureReason() ?? null,
+        synchronousLoad: jieba !== null,
+    };
+}
+/** Async form of segmentQuery; see segmentChineseAsync. */
+export function segmentQueryAsync(query) {
+    return segmentChineseAsync(query);
+}
+/**
+ * Test-only hook (not used by product code): stop the per-process worker so the
+ * next async call starts a new one. Terminates before clearing the slot so a
+ * concurrent caller cannot start a second worker while the old one still holds
+ * its dictionary.
+ */
+export async function resetSegmentationWorkerForTests() {
+    const holder = globalThis;
+    const worker = holder[WORKER_KEY];
+    await worker?.terminate();
+    if (holder[WORKER_KEY] === worker)
+        holder[WORKER_KEY] = undefined;
 }

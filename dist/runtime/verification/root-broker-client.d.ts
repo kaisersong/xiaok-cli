@@ -11,6 +11,9 @@ export declare function createInstalledRootBrokerClient(): Readonly<{
         requestSource: "user" | "agent" | "scheduler";
         review: unknown;
     }, signal?: AbortSignal): Promise<Readonly<ProfileSourceApprovalReceipt>>;
+    captureOriginalRootNmp(receipt: Readonly<ProfileSourceApprovalReceipt>, signal?: AbortSignal): Promise<Readonly<{}>>;
+    readOriginalRootNmp(token: object, signal?: AbortSignal): Promise<import("./original-root-nmp-ledger.js").OriginalRootNmpLedger>;
+    releaseOriginalRootNmp(token: object, signal?: AbortSignal): Promise<void>;
     captureProfileSources(receipt: Readonly<ProfileSourceApprovalReceipt>, signal?: AbortSignal): Promise<Readonly<{}>>;
     describeProfileCapture(handle: object): Readonly<{
         review: Readonly<import("./profile-source-review.js").ProfileSourceReview>;
@@ -23,7 +26,17 @@ export declare function createInstalledRootBrokerClient(): Readonly<{
     readProfileFile(handle: object, sourceId: string, entryIndex: number, offset: number, length: number, signal?: AbortSignal): Promise<Buffer<ArrayBuffer>>;
     readProfileSqlitePage(handle: object, sourceId: string, pageNo: number, signal?: AbortSignal): Promise<Buffer<ArrayBuffer>>;
     checkProfileCapture(handle: object, signal?: AbortSignal): Promise<void>;
+    isProfileCaptureReleased(handle: object): boolean;
     releaseProfileCapture(handle: object, signal?: AbortSignal): Promise<void>;
+    observeProfilePhysicalSqliteFiles(handle: object, signal?: AbortSignal): Promise<object>;
+    readProfilePhysicalSqliteFiles(token: object): readonly Readonly<{
+        sourceId: string;
+        suffix: string;
+        device: string;
+        inode: string;
+        byteLength: string;
+        sha256: string;
+    }>[];
     authorizePublicationOperation(raw: unknown, signal?: AbortSignal): Promise<Readonly<{
         version: 1;
         purpose: "completion-publication";
@@ -44,6 +57,14 @@ export declare function createInstalledRootBrokerClient(): Readonly<{
         reviewHash: string;
     }>;
     authorizeArchiveOperation(input: {
+        requestSource: "user" | "agent" | "scheduler";
+        review: unknown;
+    }, signal?: AbortSignal): Promise<{
+        uid: number;
+        auditSessionId: number;
+        reviewHash: string;
+    }>;
+    authorizeMainRootFamilyEnrollment(input: {
         requestSource: "user" | "agent" | "scheduler";
         review: unknown;
     }, signal?: AbortSignal): Promise<{

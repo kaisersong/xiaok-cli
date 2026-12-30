@@ -1,7 +1,10 @@
+import { isModelTextRepetitionError } from '../../ai/runtime/model-text-repetition.js';
 import { formatTaskToolResultResponse } from './tool-result-response.js';
-import { A2UI_MIME_TYPE, isA2UIMimeType, summarizeRenderUiInput } from '../../a2ui/index.js';
+import { parseNativeApprovalOwner } from './native-approval-owner.js';
 export function projectRuntimeEventToDesktopEvent(input) {
     const { event, taskId } = input;
+    if (event.type === 'ui_preview')
+        return { type: 'ui_preview', turnId: event.turnId, toolUseId: event.toolUseId, preview: event.preview };
     if (event.type === 'execution_health')
         return { type: 'execution_health', state: event.state };
     if (event.type === 'turn_started') {
@@ -53,6 +56,12 @@ export function projectRuntimeEventToDesktopEvent(input) {
     if (event.type === 'approval_resolved')
         return { type: 'question_resolved', questionId: event.approvalId };
     if (event.type === 'approval_required') {
+        const descriptor = Object.getOwnPropertyDescriptor(event, 'owner');
+        if (descriptor && !('value' in descriptor))
+            throw Error('native_approval_owner_invalid');
+        const owner = descriptor?.value === undefined ? undefined : parseNativeApprovalOwner(descriptor.value);
+        if (owner && (owner.taskSessionId !== event.sessionId || owner.approvalToken !== event.approvalId))
+            throw Error('native_approval_owner_mismatch');
         return {
             type: 'needs_user',
             question: {
@@ -64,6 +73,7 @@ export function projectRuntimeEventToDesktopEvent(input) {
                     { id: 'approve', label: '继续' },
                     { id: 'deny', label: '暂停' },
                 ],
+                ...(owner ? { owner } : {}),
             },
         };
     }
@@ -153,6 +163,8 @@ export function projectRuntimeEventToDesktopEvent(input) {
         return {
             type: 'error',
             message: event.error.message,
+            ...(isModelTextRepetitionError(event.error)
+                ? { retryable: false, code: 'MODEL_TEXT_REPETITION_DETECTED' } : {}),
         };
     }
     return null;
@@ -200,6 +212,37 @@ function projectRuntimeEventToInternalEvents(event) {
  * Extract canvas-specific structured events from runtime events.
  * These are emitted in addition to the existing progress events (backward compatible).
  */
+// Preserve redaction for legacy render_ui events after removing the a2ui runtime.
+function formatA2UIBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0)
+        return '0 B';
+    if (bytes < 1024)
+        return `${bytes} B`;
+    if (bytes < 1024 * 1024)
+        return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+function summarizeRenderUiInput(input) {
+    const record = input != null && typeof input === 'object' && !Array.isArray(input)
+        ? input
+        : {};
+    const title = typeof record.title === 'string' && record.title.trim()
+        ? record.title.trim()
+        : 'Untitled UI';
+    const sectionCount = Array.isArray(record.sections) ? record.sections.length : 0;
+    const payloadBytes = new TextEncoder().encode(JSON.stringify({
+        title: record.title,
+        sections: record.sections,
+        data: record.data,
+    })).length;
+    const sectionLabel = sectionCount === 1 ? 'section' : 'sections';
+    return {
+        title,
+        sectionCount,
+        payloadBytes,
+        summary: `[A2UI] ${title} - ${sectionCount} ${sectionLabel}, ${formatA2UIBytes(payloadBytes)}`,
+    };
+}
 function projectRuntimeEventToCanvasEvents(event) {
     if (event.type === 'pre_tool_use') {
         const display = event.toolName === 'render_ui' ? summarizeRenderUiInput(event.toolInput) : null;
@@ -248,6 +291,11 @@ function projectRuntimeEventToCanvasEvents(event) {
     }
     return [];
 }
+// Recognize legacy a2ui artifacts without restoring the a2ui renderer.
+const LEGACY_A2UI_MIME_TYPE = 'application/vnd.xiaok.a2ui+json';
+function isLegacyA2UIMimeType(value) {
+    return typeof value === 'string' && value.toLowerCase().split(';')[0]?.trim() === LEGACY_A2UI_MIME_TYPE;
+}
 function normalizeArtifactKind(kind) {
     const normalized = kind.toLowerCase();
     if (normalized === 'pptx')
@@ -282,7 +330,7 @@ function artifactFromToolResponse(toolUseId, turnId, response) {
     if (!filePath)
         return null;
     const declaredKind = typeof record.kind === 'string' ? record.kind : '';
-    const kind = isA2UIMimeType(mimeType)
+    const kind = isLegacyA2UIMimeType(mimeType)
         ? 'a2ui'
         : mimeType === 'text/markdown'
             ? 'text'
@@ -309,7 +357,7 @@ function artifactFromToolResponse(toolUseId, turnId, response) {
         creator: typeof record.creator === 'string' && record.creator.trim()
             ? record.creator.trim()
             : 'agent',
-        mimeType: mimeType || (kind === 'a2ui' ? A2UI_MIME_TYPE : undefined),
+        mimeType: mimeType || (kind === 'a2ui' ? LEGACY_A2UI_MIME_TYPE : undefined),
     };
 }
 function parseJsonObject(value) {
@@ -354,7 +402,7 @@ function resultFromReceipt(note, turnId) {
     const summary = readReceiptSummary(output, note);
     return {
         summary,
-        structuredOutput: output,
+        structuredOutput: parsed && isRecord(parsed.reviewDecision) ? parsed : output,
         artifacts: artifactSummariesFromReceipt(output.artifacts, turnId),
     };
 }

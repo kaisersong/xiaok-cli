@@ -1,7 +1,8 @@
+import { type InstalledCleanupCommandFacts } from '../verification/installed-maintenance-handoff.js';
 import type { BlobTransactionWriteContext } from '../verification/blob-transaction-command-dispatch.js';
 import { type ExecutionWriteContext } from '../verification/execution-command-dispatch.js';
 import type { CapacityWriteContext, PreparedCapacityCommandFacts } from '../verification/capacity-command.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type createVerificationBlobBudget, type BlobReservationProposal } from '../verification/blob-budget.js';
 import { DockerEngineTransport } from './docker-engine-transport.js';
 import type { createInputStager } from './staging.js';
@@ -25,6 +26,8 @@ interface ReservationHandoffSource {
 /** Only a reservation made by this live private transaction can be attached. */
 export declare function readDockerReservationHandoff(transaction: object, database: Database, expected: QuiescenceExpectation): ReservationHandoffSource;
 export declare function readDockerCapacityExecution(binding: object, database: Database, allocations: readonly Readonly<BlobReservationProposal>[]): HostIssuedMountPlan;
+export declare function inspectDockerCleanupHandoffCommand(command: object): InstalledCleanupCommandFacts | undefined;
+export declare function drainDockerRunnerCleanup(runner: object): Promise<void>;
 export declare function assertDockerRunnerDeleted(runner: object, database: Database, proof: object, proposal: Readonly<BlobReservationProposal>): void;
 export declare function readDockerArchiveCapacitySource(runner: object, database: Database, expected: QuiescenceExpectation): Readonly<BlobReservationProposal>;
 export declare function assertDockerRunnerDatabase(runner: object, database: Database, expectedImageId?: string): void;

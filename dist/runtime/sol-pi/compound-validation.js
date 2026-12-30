@@ -1,5 +1,6 @@
 import { beginToolObservation } from './collector-port.js';
-import { truncateText } from '../../ai/tools/truncation.js';
+import { validateBashLimits } from '../../ai/tools/bash-limits.js';
+import { BoundedShellOutput, renderShellOutput } from '../../ai/tools/bash-output.js';
 export async function executeCompoundValidation(input) {
     const { record } = input;
     if (!record.file || record.editStatus !== 'succeeded' || record.stage !== 'edit_committed')
@@ -20,7 +21,7 @@ export async function executeDirectIsolatedCommand(input) {
 }
 async function executeIsolatedConsumer(input) {
     const { backend, actual, context, assertCurrent, identity } = input;
-    if (!Number.isFinite(actual.timeoutMs) || actual.timeoutMs <= 0 || !Number.isFinite(actual.maxChars) || actual.maxChars <= 0)
+    if (validateBashLimits(actual.timeoutMs, actual.maxChars))
         throw Error('compound_validation_limits_invalid');
     assertCurrent();
     context?.signal?.throwIfAborted();
@@ -39,7 +40,8 @@ async function executeIsolatedConsumer(input) {
     await input.start(expected);
     const abort = new AbortController();
     const signal = context?.signal ? AbortSignal.any([context.signal, abort.signal]) : abort.signal;
-    let timedOut = false, truncated = false, totalBytes = 0, stdout = '', stderr = '';
+    let timedOut = false, truncated = false, totalBytes = 0;
+    const stdout = new BoundedShellOutput(Math.min(actual.maxChars, 65536)), stderr = new BoundedShellOutput(Math.min(actual.maxChars, 65536));
     const timer = setTimeout(() => { timedOut = true; abort.abort(new DOMException('Validation timeout', 'TimeoutError')); }, actual.timeoutMs);
     const observation = beginToolObservation(context?.observationCollector, { toolName: 'bash', source: { command: actual.command, workdir: actual.workdir } });
     const append = (stream, chunk) => {
@@ -51,12 +53,8 @@ async function executeIsolatedConsumer(input) {
             truncated = true;
             abort.abort(Error('compound_validation_output_limit'));
         }
-        const kept = bytes.subarray(0, remaining).toString('utf8');
+        const kept = (stream === 'stdout' ? stdout : stderr).write(bytes.subarray(0, remaining));
         observation.append(kept);
-        if (stream === 'stdout')
-            stdout += kept;
-        else
-            stderr += kept;
         context?.executionProgress?.progress();
     };
     try {
@@ -69,11 +67,14 @@ async function executeIsolatedConsumer(input) {
         if (result.termination !== 'terminal' || !result.receipt)
             throw Error('compound_validation_quiescence_unknown');
         backend.execution.assertQuiescent(result.receipt, expected);
-        const outcome = context?.signal?.aborted ? 'cancelled' : timedOut ? 'timeout' : result.exitCode === 0 ? 'success' : 'error';
+        observation.append(stdout.end());
+        observation.append(stderr.end());
+        const outcome = context?.signal?.aborted ? 'cancelled' : timedOut ? 'timeout' : truncated || result.outputTruncated ? 'error' : result.exitCode === 0 ? 'success' : 'error';
         observation.finalize({ executionState: 'terminal', outcome, ...(truncated || result.outputTruncated ? { incompleteReason: 'collector_limit' } : outcome === 'cancelled' ? { incompleteReason: 'cancelled' } : outcome === 'timeout' ? { incompleteReason: 'timeout' } : {}) });
         await input.settle(outcome, result.exitCode);
-        context?.runtimeFactSink?.emit({ invocationId: identity.validationInvocationId, toolName: 'bash', factKind: 'command_result', exitCode: result.exitCode });
-        return truncateText(`${outcome === 'success' ? '' : 'Error: '}[validation ${outcome}; exitCode=${result.exitCode}]\n${stdout}${stderr ? '\n' + stderr : ''}`, actual.maxChars).text;
+        context?.runtimeFactSink?.emit({ invocationId: identity.validationInvocationId, toolName: 'bash', factKind: 'command_result', exitCode: outcome === 'success' ? 0 : result.exitCode === 0 ? null : result.exitCode });
+        const status = `${outcome === 'success' ? '' : 'Error: '}[validation ${outcome}; exitCode=${result.exitCode}${truncated || result.outputTruncated ? '; output_limit' : ''}]`;
+        return `${status}\n${renderShellOutput(stdout, stderr, actual.maxChars - status.length - 1)}`;
     }
     catch (error) {
         observation.finalize({ executionState: 'termination_pending', incompleteReason: 'termination_unconfirmed' });

@@ -1,8 +1,10 @@
-import { chmodSync, lstatSync, readdirSync, mkdirSync } from 'node:fs';
+import { chmodSync, lstatSync, readdirSync, mkdirSync, writeFileSync, openSync, closeSync } from 'node:fs';
 import { basename, dirname, resolve, parse, join } from 'node:path';
+import { inspectWindowsOwnerPath, protectWindowsOwnerDirectory, createWindowsPrivateDirectory, protectWindowsOwnerFile, createWindowsActivityPermissions, writeWindowsPrivateFile, ensureWindowsPrivateFile } from '../windows-owner-security.js';
 export const ACTIVITY_STORAGE_NAMES = {
     database: 'conversation-activity.sqlite', ownerPrefix: 'activity-owner.',
     config: 'activity-owner.config.json', log: 'activity-owner.log', status: 'activity-owner.status.json', credentials: 'activity-owner.credentials.json',
+    nativeSourceCredential: 'activity-owner.native-source.credentials.json',
     supervision: 'activity-source-supervision.json', kswarmLog: 'activity-kswarm.log', brokerLog: 'activity-broker.log',
     endpoints: 'activity-mcp-endpoints.json', notice: 'first-start-notice-shown', snapshots: 'snapshots',
 };
@@ -14,9 +16,11 @@ export function isActivityStorageEntry(name) {
         .some(([key, prefix]) => key !== 'snapshots' && name.startsWith(prefix));
 }
 export function chmodPrivateActivityFile(path) {
-    if (process.platform === 'win32')
-        return;
     try {
+        if (process.platform === 'win32') {
+            protectWindowsOwnerFile(path);
+            return;
+        }
         const state = lstatSync(path);
         if (!state.isFile() || state.isSymbolicLink() || state.uid !== process.getuid?.())
             throw new Error();
@@ -26,12 +30,37 @@ export function chmodPrivateActivityFile(path) {
         throw new Error('activity_storage_not_private');
     }
 }
+/** An ordinary, owned permission context; it grants no Source or authority. */
+export function createActivityFilePermissions(file) {
+    const context = createWindowsActivityPermissions(file);
+    return Object.freeze({ verify() { try {
+            return context.verify();
+        }
+        catch (cause) {
+            throw new Error('activity_storage_not_private', { cause });
+        } }, close() { context.close(); } });
+}
+export function writePrivateActivityFile(path, content, exclusive = false) {
+    if (process.platform === 'win32') {
+        writeWindowsPrivateFile(path, content, exclusive);
+        return;
+    }
+    writeFileSync(path, content, { mode: 0o600, flag: exclusive ? 'wx' : 'w' });
+    chmodPrivateActivityFile(path);
+}
+export function ensurePrivateActivityFile(path) {
+    if (process.platform === 'win32') {
+        ensureWindowsPrivateFile(path);
+        return;
+    }
+    closeSync(openSync(path, 'a', 0o600));
+    chmodPrivateActivityFile(path);
+}
 /** Bounds work on untrusted or unexpectedly large legacy storage trees. */
 const MAX_STORAGE_ENTRIES = 100_000;
 /** Tighten legacy storage before any persistent write; never follow links. */
 export function secureActivityStorage(root, options = {}) {
-    if ((options.platform ?? process.platform) === 'win32')
-        return;
+    const windows = (options.platform ?? process.platform) === 'win32';
     try {
         // Ancestors above the activity tree (home, config dir, macOS /var -> /private/var)
         // belong to the user's environment and may legitimately be links. Only the
@@ -39,14 +68,33 @@ export function secureActivityStorage(root, options = {}) {
         root = resolve(root);
         const parent = dirname(root);
         const dedicated = activityStorageLayout(root) === 'dedicated';
-        const paths = dedicated ? [parent, root] : readdirSync(root).filter(isActivityStorageEntry).map(name => join(root, name));
+        const paths = dedicated ? windows ? [root] : [parent, root] : readdirSync(root).filter(isActivityStorageEntry).map(name => join(root, name));
         const verified = [];
         let count = 0;
         while (paths.length) {
             const path = paths.pop();
             if (++count > (options.maxEntries ?? MAX_STORAGE_ENTRIES))
                 throw new Error();
+            // An exposed capability cannot become secret again by chmod. Its fixed
+            // owner validates it without repair; invalid Native credentials must not
+            // disable ordinary activity or change a linked/unrelated target.
+            if (path === join(root, ACTIVITY_STORAGE_NAMES.nativeSourceCredential))
+                continue;
             const state = lstatSync(path);
+            if (windows) {
+                if (state.isSymbolicLink() || !state.isDirectory() && !state.isFile())
+                    throw new Error();
+                if (state.isDirectory()) {
+                    if (!dedicated && dirname(path) === root && basename(path) !== ACTIVITY_STORAGE_NAMES.snapshots)
+                        throw new Error();
+                    protectWindowsOwnerDirectory(path);
+                    for (const name of readdirSync(path))
+                        paths.push(join(path, name));
+                }
+                else
+                    protectWindowsOwnerFile(path);
+                continue;
+            }
             if (state.isSymbolicLink() || state.uid !== process.getuid?.())
                 throw new Error();
             if (state.isSocket() && dedicated)
@@ -114,7 +162,10 @@ export function createPrivateActivityDirectory(root) {
         }
         for (const path of missing.reverse()) {
             try {
-                mkdirSync(path, { mode: 0o700 });
+                if (process.platform === 'win32')
+                    createWindowsPrivateDirectory(path);
+                else
+                    mkdirSync(path, { mode: 0o700 });
             }
             catch (error) {
                 if (error.code !== 'EEXIST')
@@ -130,4 +181,11 @@ export function createPrivateActivityDirectory(root) {
     catch {
         throw new Error('activity_storage_not_private');
     }
+}
+/** SQLite inherits its parent ACL. SYSTEM and elevated Administrators are trusted
+ * OS principals; never tighten the shared config root or accept ordinary users. */
+export function assertWindowsPrivateActivityParent(file) {
+    const facts = inspectWindowsOwnerPath(dirname(file));
+    if (!facts.directory || !facts.protectionOwnerEligible || facts.allowSids.length === 0 || facts.allowSids.some(sid => ![facts.currentSid, 'S-1-5-18', 'S-1-5-32-544'].includes(sid)) || !facts.currentUserInheritableFullControl)
+        throw Error('activity_storage_not_private');
 }

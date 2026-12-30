@@ -1,3 +1,4 @@
+import { withOriginalNestedSubagentResource } from '../../runtime/task-host/task-runtime-host.js';
 import { createTransportAuthorizationError } from '../../runtime/sol-pi/transport-lease.js';
 import { consumeDelegatedObservationExecutionPlan, suspendDelegatedObservationOwner, resumeDelegatedObservationOwner } from '../../runtime/sol-pi/delegated-session-owner.js';
 import { Agent } from '../agent.js';
@@ -119,127 +120,129 @@ export async function createNamedSubAgentSession(options) {
         let firstRun = true;
         return {
             async run(prompt, signal, context) {
-                if (disposePromise)
-                    throw new Error(`subagent session is disposed: ${options.runtimeAgentId ?? options.agentDef.name}`);
-                if (deactivated)
-                    throw new Error(`subagent session is deactivated: ${options.runtimeAgentId ?? options.agentDef.name}`);
-                if (running)
-                    throw new Error('subagent session already has an active run');
-                if (suspending)
-                    throw Error('subagent session is suspending');
-                const runPrompt = firstRun && (strictK3Parent || strictK3) && sourceMessages
-                    ? `${buildSynthesizedProviderContext('subagent', sourceMessages)}\n\n`
-                        + `Current child task:\n${prompt}`
-                    : prompt;
-                const displayTask = firstRun && options.taskDescription?.trim() ? options.taskDescription : prompt;
-                firstRun = false;
-                running = true;
-                runContext = context;
-                let finishRun;
-                runTail = new Promise(resolve => { finishRun = resolve; });
-                const chunks = [];
-                let finalResponse = '';
-                let iterationLimitReached = false;
-                let publicationAttempted = false;
-                let failedBinding;
-                let settledBodyResult;
-                let settledBodyFailure;
-                try {
+                return withOriginalNestedSubagentResource(async () => {
+                    if (disposePromise)
+                        throw new Error(`subagent session is disposed: ${options.runtimeAgentId ?? options.agentDef.name}`);
+                    if (deactivated)
+                        throw new Error(`subagent session is deactivated: ${options.runtimeAgentId ?? options.agentDef.name}`);
+                    if (running)
+                        throw new Error('subagent session already has an active run');
+                    if (suspending)
+                        throw Error('subagent session is suspending');
+                    const runPrompt = firstRun && (strictK3Parent || strictK3) && sourceMessages
+                        ? `${buildSynthesizedProviderContext('subagent', sourceMessages)}\n\n`
+                            + `Current child task:\n${prompt}`
+                        : prompt;
+                    const displayTask = firstRun && options.taskDescription?.trim() ? options.taskDescription : prompt;
+                    firstRun = false;
+                    running = true;
+                    runContext = context;
+                    let finishRun;
+                    runTail = new Promise(resolve => { finishRun = resolve; });
+                    const chunks = [];
+                    let finalResponse = '';
+                    let iterationLimitReached = false;
+                    let publicationAttempted = false;
+                    let failedBinding;
+                    let settledBodyResult;
+                    let settledBodyFailure;
                     try {
-                        reporter.start(displayTask);
-                        if (deactivated || disposePromise)
-                            throw Error('subagent session is deactivated');
-                        if (!agent) {
-                            registry = options.createRegistry(cwd, options.agentDef.allowedTools, options.runtimeAgentId ?? options.agentDef.name, { parentDepth: options.parentDepth });
-                            if (delegated) {
-                                if (!observationRotation)
-                                    throw new Error('SOL_PI_DELEGATED_ROTATION_REQUIRED');
-                                registry.registerTool(delegated.recallTool);
-                                try {
-                                    await observationExecution?.bindRegistry(registry);
-                                }
-                                catch (error) {
-                                    deactivated = true;
-                                    failedBinding = { error };
-                                    throw error;
+                        try {
+                            reporter.start(displayTask);
+                            if (deactivated || disposePromise)
+                                throw Error('subagent session is deactivated');
+                            if (!agent) {
+                                registry = options.createRegistry(cwd, options.agentDef.allowedTools, options.runtimeAgentId ?? options.agentDef.name, { parentDepth: options.parentDepth });
+                                if (delegated) {
+                                    if (!observationRotation)
+                                        throw new Error('SOL_PI_DELEGATED_ROTATION_REQUIRED');
+                                    registry.registerTool(delegated.recallTool);
+                                    try {
+                                        await observationExecution?.bindRegistry(registry);
+                                    }
+                                    catch (error) {
+                                        deactivated = true;
+                                        failedBinding = { error };
+                                        throw error;
+                                    }
+                                    if (deactivated || disposePromise)
+                                        throw Error('subagent session is deactivated');
+                                    resumeDelegatedObservationOwner(observationRotation, registry);
+                                    observationRotation = undefined;
                                 }
                                 if (deactivated || disposePromise)
                                     throw Error('subagent session is deactivated');
-                                resumeDelegatedObservationOwner(observationRotation, registry);
-                                observationRotation = undefined;
+                                agent = createAgent();
+                                if (checkpoint)
+                                    agent.restoreSession(checkpoint);
+                                checkpoint = undefined;
                             }
                             if (deactivated || disposePromise)
                                 throw Error('subagent session is deactivated');
-                            agent = createAgent();
-                            if (checkpoint)
-                                agent.restoreSession(checkpoint);
-                            checkpoint = undefined;
-                        }
-                        if (deactivated || disposePromise)
-                            throw Error('subagent session is deactivated');
-                        await agent.runTurn(runPrompt, (chunk) => {
-                            if (chunk.type === 'text') {
-                                chunks.push(chunk.delta);
-                                finalResponse += chunk.delta;
+                            await agent.runTurn(runPrompt, (chunk) => {
+                                if (chunk.type === 'text') {
+                                    chunks.push(chunk.delta);
+                                    finalResponse += chunk.delta;
+                                }
+                            }, signal, undefined, (event) => {
+                                if (event.type === 'max_iterations_reached')
+                                    iterationLimitReached = true;
+                                if (event.type === 'tool_started')
+                                    finalResponse = '';
+                                if (event.type === 'tool_finished')
+                                    reporter.toolFinished(event.toolName, event.ok);
+                            });
+                            if (iterationLimitReached)
+                                throw new Error('SUBAGENT_ITERATION_LIMIT: task did not finish within its iteration budget');
+                            let result = chunks.join('').trim();
+                            if (delegated) {
+                                publicationAttempted = true;
+                                result = await delegated.complete(result);
                             }
-                        }, signal, undefined, (event) => {
-                            if (event.type === 'max_iterations_reached')
-                                iterationLimitReached = true;
-                            if (event.type === 'tool_started')
-                                finalResponse = '';
-                            if (event.type === 'tool_finished')
-                                reporter.toolFinished(event.toolName, event.ok);
-                        });
-                        if (iterationLimitReached)
-                            throw new Error('SUBAGENT_ITERATION_LIMIT: task did not finish within its iteration budget');
-                        let result = chunks.join('').trim();
-                        if (delegated) {
-                            publicationAttempted = true;
-                            result = await delegated.complete(result);
+                            if (!signal?.aborted)
+                                options.onCompleted?.();
+                            reporter.finish(signal?.aborted ? 'interrupted' : 'completed', signal?.aborted ? undefined : finalResponse.trim());
+                            {
+                                settledBodyResult = result;
+                            }
                         }
-                        if (!signal?.aborted)
-                            options.onCompleted?.();
-                        reporter.finish(signal?.aborted ? 'interrupted' : 'completed', signal?.aborted ? undefined : finalResponse.trim());
-                        {
-                            settledBodyResult = result;
+                        catch (error) {
+                            if (delegated && !publicationAttempted) {
+                                try {
+                                    publicationAttempted = true;
+                                    await delegated.complete('');
+                                }
+                                catch {
+                                    throw createTransportAuthorizationError();
+                                }
+                            }
+                            reporter.finish(signal?.aborted || (error instanceof Error && error.name === 'AbortError') ? 'interrupted' : 'failed');
+                            throw error;
                         }
                     }
                     catch (error) {
-                        if (delegated && !publicationAttempted) {
+                        settledBodyFailure = { error };
+                    }
+                    {
+                        runContext = undefined;
+                        running = false;
+                        finishRun();
+                        runTail = undefined;
+                        // The cleanup waits the original run admission. Finish it first;
+                        // never await our own physical disposal from inside that admission.
+                        if (failedBinding) {
                             try {
-                                publicationAttempted = true;
-                                await delegated.complete('');
+                                await disposeResources();
                             }
-                            catch {
-                                throw createTransportAuthorizationError();
+                            catch (cleanupError) {
+                                throw new AggregateError([failedBinding.error, cleanupError], 'subagent_registry_binding_cleanup_unconfirmed');
                             }
-                        }
-                        reporter.finish(signal?.aborted || (error instanceof Error && error.name === 'AbortError') ? 'interrupted' : 'failed');
-                        throw error;
-                    }
-                }
-                catch (error) {
-                    settledBodyFailure = { error };
-                }
-                {
-                    runContext = undefined;
-                    running = false;
-                    finishRun();
-                    runTail = undefined;
-                    // The cleanup waits the original run admission. Finish it first;
-                    // never await our own physical disposal from inside that admission.
-                    if (failedBinding) {
-                        try {
-                            await disposeResources();
-                        }
-                        catch (cleanupError) {
-                            throw new AggregateError([failedBinding.error, cleanupError], 'subagent_registry_binding_cleanup_unconfirmed');
                         }
                     }
-                }
-                if (settledBodyFailure)
-                    throw settledBodyFailure.error;
-                return settledBodyResult;
+                    if (settledBodyFailure)
+                        throw settledBodyFailure.error;
+                    return settledBodyResult;
+                });
             },
             async suspend() {
                 if (running)

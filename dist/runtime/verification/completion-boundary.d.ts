@@ -1,4 +1,4 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { createVerificationAuthority, type VerificationOwner } from './proof-authority.js';
 import { type VerificationTuple } from './protocol.js';
 import type { CompletionMethod } from './completion-transport.js';
@@ -39,7 +39,7 @@ export declare function createCompletionBoundary(input: {
                 obligationSetRevision: number;
                 obligationSetHash: string;
                 obligationCount: number;
-                currentVerification: "unavailable" | "valid" | "needs_revalidation";
+                currentVerification: "valid" | "unavailable" | "needs_revalidation";
             }> | undefined;
             getCurrentDependencies(owner: VerificationOwner): import("./protocol.js").VerificationDependency[];
             prepareSettlement(raw: VerificationTuple, context: import("./proof-authority.js").VerificationMutationContext): void;

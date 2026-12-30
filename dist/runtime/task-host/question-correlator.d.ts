@@ -14,5 +14,6 @@ export declare class NeedsUserQuestionCorrelator {
     private readonly questionsById;
     publish(question: NeedsUserQuestion): void;
     answer(taskId: string, answer: UserAnswer): QuestionAnswerResult;
+    clear(taskId: string, questionId: string): void;
     getCurrent(taskId: string): NeedsUserQuestion | undefined;
 }

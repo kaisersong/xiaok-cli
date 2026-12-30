@@ -1,4 +1,13 @@
 export type RuntimeEvent = {
+    type: 'ui_preview';
+    sessionId: string;
+    turnId: string;
+    toolUseId: string;
+    preview: {
+        title: string;
+        content: string;
+    } | null;
+} | {
     type: 'execution_progress';
     sessionId: string;
     turnId: string;
@@ -105,6 +114,7 @@ export type RuntimeEvent = {
         id: string;
         label: string;
     }>;
+    owner?: import('./task-host/native-approval-owner.js').NativeApprovalOwnerMetadata;
 } | {
     type: 'approval_resolved';
     sessionId: string;

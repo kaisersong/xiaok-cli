@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { callControllerIpc } from './controller-ipc.js';
+import { RECEIVER_RPC_LIVENESS_MS } from './receiver-liveness.js';
 import { canonicalVerificationJson as json, parseVerificationTuple, hashVerificationTuple, VERIFICATION_BUDGET } from './protocol.js';
 /** Private protocol assembly. Ports in tests do not establish installed authority.
  * Unknown transport outcomes never trigger replay, cancellation or completion. */
@@ -25,7 +26,7 @@ export function createReceiverTransport(input) {
     } }
     current();
     async function exchange(bytes, signal, beforeSend) {
-        return callControllerIpc(socketPath, bytes, { signal, verifyServerPeer(socket) {
+        return callControllerIpc(socketPath, bytes, { timeoutMs: RECEIVER_RPC_LIVENESS_MS, signal, verifyServerPeer(socket) {
                 current();
                 const peer = readPeer(socket);
                 if (!peer || Object.keys(peer).sort().join(',') !== 'auditSessionId,gid,pid,uid' || peer.uid !== uid || !Number.isSafeInteger(peer.gid) || peer.gid < 0 || !Number.isSafeInteger(peer.auditSessionId) || peer.auditSessionId < 1 || !Number.isSafeInteger(peer.pid) || peer.pid < 1)

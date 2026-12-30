@@ -1,4 +1,5 @@
-export type StatusBarField = "model" | "mode" | "tokens" | "session";
+import { type StatusBarField } from './statusline-preferences.js';
+export type { StatusBarField } from './statusline-preferences.js';
 export interface UsageStats {
     inputTokens: number;
     outputTokens: number;
@@ -23,6 +24,7 @@ export declare class StatusBar {
     private usage;
     private contextLimit;
     private fields;
+    private legacyFields;
     private enabled;
     private cwd;
     private branch;
@@ -34,6 +36,9 @@ export declare class StatusBar {
     updateMode(mode: string): void;
     updateBranch(branch: string): void;
     setFields(fields: StatusBarField[]): void;
+    getFields(): StatusBarField[];
+    getEditableFields(): StatusBarField[];
+    getStatusLineForFields(fields: StatusBarField[]): string;
     beginActivity(label: string, startedAt?: number): void;
     updateActivity(label: string): void;
     endActivity(): void;

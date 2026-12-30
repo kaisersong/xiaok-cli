@@ -1,4 +1,4 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import type { QuiescenceExpectation } from './physical-quiescence.js';
 export interface ExecutionProposal {
     readonly sessionIdentity: string;

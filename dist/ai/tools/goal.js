@@ -8,7 +8,16 @@ export function createGoalTools(host) {
                 inputSchema: { type: 'object', properties: {}, additionalProperties: false },
             },
             async execute(_input, context) {
-                return JSON.stringify(await host.getGoal(context));
+                const value = await host.getGoal(context);
+                const current = () => { const checked = host.assertReadCurrent?.(value, context); if (checked !== undefined) {
+                    if (checked instanceof Promise)
+                        void checked.catch(() => { });
+                    throw Error("goal_content_unavailable");
+                } };
+                current();
+                const result = JSON.stringify(value);
+                current();
+                return result;
             },
         },
         {

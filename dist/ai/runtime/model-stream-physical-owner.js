@@ -20,6 +20,7 @@ export class ModelStreamPhysicalOwner {
             throw Error('agent_model_claim_retired'); };
         const failure = (error) => { this.failures.push(error); };
         return Object.freeze({
+            assertCurrent: current,
             observeRead: (raw, knownReasons) => {
                 current();
                 let outcome = 'pending', reason;

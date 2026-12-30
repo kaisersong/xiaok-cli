@@ -1,3 +1,5 @@
+import { LEGACY_PUBLICATION_PAGE_BYTES, MAX_PUBLICATION_PAGE_BYTES } from './publication-page-size.js';
+import { ownDataWeakMapPrototypeGet, ownDataWeakMapPrototypeSet, ownDataObjectHasOwn } from './application-native-intrinsics.js';
 import { captureApplicationData } from './application-value-data.js';
 import { METADATA_CAPACITY_METHODS } from './metadata-capacity-protocol.js';
 import { parseMaterialPrepareRequest, parseMaterialRequestQuery, parseMaterialRequestObservation, parseMaterialPrepareResult } from './material-request.js';
@@ -16,6 +18,12 @@ import { parseDeploymentPackageInventory, verifyDeploymentPackage } from './depl
 import { parseInstalledDeploymentManifest } from './deployment-manifest.js';
 import { COMPLETION_METHODS } from './completion-transport.js';
 import { WORKER_POLICY_SHA256 } from '../isolated-execution/docker-request.js';
+const publicationPageSizes = new WeakMap();
+const publicationOwnDescriptor = Reflect.getOwnPropertyDescriptor, PublicationPageError = Error;
+/** Fixed actual-transport metadata reader. A page limit is never a read grant. */
+export function readPublicationPageBytes(transport) {
+    return ownDataWeakMapPrototypeGet(publicationPageSizes, transport)?.maximum ?? LEGACY_PUBLICATION_PAGE_BYTES;
+}
 function hash(value) { return createHash('sha256').update(canonicalVerificationJson(value)).digest('hex'); }
 function exact(a, b) { return canonicalVerificationJson(a) === canonicalVerificationJson(b); }
 function snapshot(value) {
@@ -55,6 +63,7 @@ export function createAuthenticatedControllerClient(options) {
     const roundTrip = options.roundTrip, roundTripSync = options.roundTripSync;
     let serviceEpoch, invalidated = false;
     const lifetime = new AbortController();
+    const publicationPageSize = { maximum: LEGACY_PUBLICATION_PAGE_BYTES };
     const prepared = new Map();
     const executions = new Map();
     const plans = new WeakMap();
@@ -93,7 +102,7 @@ export function createAuthenticatedControllerClient(options) {
             throw Error('controller_operation_rejected');
         return snapshot(payload.result);
     }
-    async function call(method, payload, signal) {
+    async function call(method, payload, signal, pageSize) {
         const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
         active.throwIfAborted();
         const hello = request('controller.identity', {});
@@ -101,6 +110,16 @@ export function createAuthenticatedControllerClient(options) {
         active.throwIfAborted();
         if (typeof identity.requestTicket !== 'string' || !/^[a-f0-9]{64}$/.test(identity.requestTicket))
             throw Error('controller_identity_ticket');
+        if (pageSize) {
+            const advertised = publicationOwnDescriptor(identity, 'publicationReadPageBytes');
+            if (advertised === undefined)
+                pageSize.maximum = LEGACY_PUBLICATION_PAGE_BYTES;
+            else {
+                if (!ownDataObjectHasOwn(advertised, 'value') || (advertised.value !== LEGACY_PUBLICATION_PAGE_BYTES && advertised.value !== MAX_PUBLICATION_PAGE_BYTES))
+                    throw new PublicationPageError('controller_publication_page_limit');
+                pageSize.maximum = advertised.value;
+            }
+        }
         const outgoing = request(method, payload, identity.requestTicket);
         const reply = await roundTrip(outgoing.bytes, active);
         active.throwIfAborted();
@@ -250,7 +269,8 @@ export function createAuthenticatedControllerClient(options) {
             return call(method, payload, signal);
         } });
     const publicationTransport = Object.freeze({ call(method, payload, signal) { if (!['publication.prepareRequest', 'publication.lookupRequest', 'publication.recoverRequest', 'publication.recoverUnapproved', 'publication.prepare', 'publication.approve', 'publication.reconcile', 'publication.recoverExpired', 'publication.observeIntentCompletion', 'publication.observeIntentDependencies', 'publication.observeLoopSet', 'publication.observeOwner', 'publication.readOwnerPayload'].includes(method))
-            return Promise.reject(Error('controller_publication_method')); return call(method, payload, signal); } });
+            return Promise.reject(Error('controller_publication_method')); return call(method, payload, signal, publicationPageSize); } });
+    ownDataWeakMapPrototypeSet(publicationPageSizes, publicationTransport, publicationPageSize);
     const metadataCapacityTransport = Object.freeze({ call(method, payload, signal) { if (!METADATA_CAPACITY_METHODS.includes(method))
             return Promise.reject(Error('controller_metadata_method')); return call(method, payload, signal); }, callSync(method, payload) { if (!METADATA_CAPACITY_METHODS.includes(method))
             throw Error('controller_metadata_method'); return callSync(method, payload); } });

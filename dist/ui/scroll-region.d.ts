@@ -19,6 +19,7 @@
  * │ gpt-5.4 · 0% · master · xiaok-cli│  ← Status bar (fixed footer bottom row)
  * └──────────────────────────────────┘
  */
+import { readTerminalCursor } from './terminal-cursor.js';
 export interface ScrollRegionConfig {
     /** Height of fixed footer (input bar + status bar) */
     footerHeight: number;
@@ -41,7 +42,16 @@ export interface ScrollPromptFrame {
 }
 export declare class ScrollRegionManager {
     private readonly stream;
+    private readonly readCursor;
     private active;
+    private permissionScreenActive;
+    private invalidatePermissionScreen;
+    private permissionPendingSize;
+    /** The main buffer must not be repainted or scrolled while its modal is elsewhere. */
+    suspendForPermissionScreen(onContent?: () => void): () => void;
+    private restoreMainForContent;
+    private savedContentCursor;
+    private savedContentRow;
     private config;
     private lastActivityLine;
     private lastActivityRow;
@@ -90,8 +100,11 @@ export declare class ScrollRegionManager {
     private lastFooterClearStartRow;
     private lastFooterClearEndRow;
     private lastOverlayClearStartRow;
-    constructor(stream?: NodeJS.WriteStream, config?: ScrollRegionConfig);
+    constructor(stream?: NodeJS.WriteStream, config?: ScrollRegionConfig, readCursor?: typeof readTerminalCursor);
     private clampCursorRow;
+    private semanticOutput;
+    private semanticInput;
+    private semanticPrompt;
     private maxInputRows;
     private countFooterLineRows;
     private getSummaryReserveRows;
@@ -137,6 +150,7 @@ export declare class ScrollRegionManager {
      * Update terminal size.
      */
     updateSize(rows: number, columns: number): void;
+    private saveContentCursor;
     /**
      * Activate scroll region mode.
      * Clears the screen and moves cursor to top,

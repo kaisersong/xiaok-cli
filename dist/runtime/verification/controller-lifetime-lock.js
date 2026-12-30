@@ -1,4 +1,4 @@
-import { createRequire } from 'node:module';
+import BuiltinDatabase from '../../utils/builtin-sqlite.js';
 import { lstatSync, realpathSync, existsSync, openSync, closeSync, fsyncSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { syncDirectoryTreeStrict } from '../../utils/atomic-file.js';
@@ -41,7 +41,7 @@ export function acquireControllerLifetimeLock(inputRoot) {
         }
         file(path);
     }
-    const Native = createRequire(import.meta.url)('better-sqlite3');
+    const Native = BuiltinDatabase;
     const db = new Native(path, { timeout: 0 });
     let closed = false, invalidated = false;
     try {

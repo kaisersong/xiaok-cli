@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { CompactionResponseError } from '../../ai/runtime/compaction-response.js';
 import { CompactRunner } from '../../ai/runtime/compact-runner.js';
 import { executePortableCompaction } from '../../ai/runtime/portable-compaction-executor.js';
 import { decideCompactionCandidate } from './compaction-policy.js';
@@ -176,8 +177,9 @@ export function createSemanticCompactionOwner(options) {
                                 providerDisclosure: preparedSummary.providerDisclosure, semanticSummaryAttempt: attempt })));
                         }
                         catch (error) {
+                            // A drained, complete empty response has settled transport facts but no usable summary.
                             if (!input.signal.aborted)
-                                await settle('unknown');
+                                await settle(error instanceof CompactionResponseError && error.reason === 'empty' ? 'settled' : 'unknown');
                             throw error;
                         }
                         await settle('settled');

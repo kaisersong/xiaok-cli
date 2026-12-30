@@ -1,7 +1,7 @@
 import { isKSwarmOwnerIdentity } from './kswarm-host-subject.js';
-import { readWindowsInstallationAbsence } from './windows-installation-absence.js';
+import { isOrdinaryRouteJobScopeReuseEnabled, ordinaryRouteCachedInJob, readWindowsInstallationAbsence, readWindowsInstallationAbsenceInJob, rememberOrdinaryRouteInJob } from './windows-installation-absence.js';
 import { createHash } from 'node:crypto';
-import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
+import { constants, closeSync, fstatSync, lstatSync, statfsSync, openSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { canonicalVerificationJson } from './protocol.js';
@@ -42,14 +42,71 @@ function rootAncestors(input) {
             break;
         path = parent;
     }
-    acl(...snapshots.map(row => row.path));
+    const paths = snapshots.map(row => row.path);
+    acl(...paths);
     for (const original of snapshots) {
         const current = rootAncestorStat(original.path);
         if (current.dev !== original.stat.dev || current.ino !== original.stat.ino || current.uid !== original.stat.uid
             || current.mode !== original.stat.mode || current.ctimeNs !== original.stat.ctimeNs)
             throw Error('migration_marker_ancestor_changed');
     }
+    return paths;
 }
+// Only the fixed, absent-install path may reuse ACL facts. Root-owned APFS/HFS
+// ancestors cannot be changed by the interactive uid without changing their
+// inode metadata. Every call still checks that metadata and installation absence;
+// this is neither a cached route decision nor Source/execution authority.
+let ordinaryAncestorAclMemo;
+function ordinaryAbsentAncestors(base, jobScope) {
+    if (jobScope || process.platform !== 'darwin') {
+        const paths = rootAncestors(dirname(base));
+        if (probe(base))
+            throw Error('profile_installation_changed');
+        return paths;
+    }
+    try {
+        const rows = [];
+        for (let path = dirname(base);;) {
+            rows.push({ path, stat: rootAncestorStat(path) });
+            const parent = dirname(path);
+            if (parent === path)
+                break;
+            path = parent;
+        }
+        const signature = () => rows.map(({ path, stat }) => [path, stat.dev, stat.ino, stat.uid, stat.gid, stat.mode, stat.ctimeNs].map(String).join(':')).join('|');
+        let localMetadata = rows.every(({ stat }) => [stat.dev, stat.ino, stat.uid, stat.gid, stat.mode, stat.ctimeNs].every(value => typeof value === 'bigint'));
+        for (const row of rows) {
+            try {
+                const type = statfsSync(row.path, { bigint: true }).type;
+                if (type !== 0x1an && type !== 0x11n)
+                    localMetadata = false;
+            }
+            catch {
+                localMetadata = false;
+            }
+        }
+        const key = signature(), paths = rows.map(row => row.path);
+        if (!localMetadata || ordinaryAncestorAclMemo !== key)
+            acl(...paths);
+        for (const row of rows) {
+            const current = rootAncestorStat(row.path);
+            if (current.dev !== row.stat.dev || current.ino !== row.stat.ino || current.uid !== row.stat.uid || current.gid !== row.stat.gid
+                || current.mode !== row.stat.mode || current.ctimeNs !== row.stat.ctimeNs)
+                throw Error('migration_marker_ancestor_changed');
+        }
+        if (probe(base))
+            throw Error('profile_installation_changed');
+        ordinaryAncestorAclMemo = localMetadata ? key : undefined;
+        return paths;
+    }
+    catch (error) {
+        ordinaryAncestorAclMemo = undefined;
+        throw error;
+    }
+}
+let ordinaryRouteAclProbeListener;
+/** Test seam: ordinary-route ancestor validation (including write-job ACL probes). */
+export function setOrdinaryRouteAclProbeListener(listener) { ordinaryRouteAclProbeListener = listener; }
 function rootAncestorStat(path) {
     const stat = lstatSync(path, { bigint: true });
     if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== 0n || (stat.mode & 18n) !== 0n)
@@ -150,21 +207,30 @@ export function readInstalledMigrationOwner(raw) {
         return Object.freeze({ kind: 'unavailable', reason: 'migration_authority_unavailable' });
     }
 }
-/** Current OS account only; no model-selected profile, UID, root or helper override. */
-export function readInstalledCurrentProfile() {
+/** Current OS account only; no model-selected profile, UID, root or helper override.
+ * An open write-job scope may only reuse that job's own ordinary-route probe
+ * (Windows absence or POSIX ancestor ACL). Nothing is reused across jobs. */
+export function readInstalledCurrentProfile(jobScope) {
     try {
         if (process.platform === 'win32') {
-            if (readWindowsInstallationAbsence() === 'ordinary')
+            if ((jobScope ? readWindowsInstallationAbsenceInJob(jobScope) : readWindowsInstallationAbsence()) === 'ordinary')
                 return Object.freeze({ kind: 'ordinary' });
             throw Error('profile_installed_windows_unavailable');
         }
         if (!['darwin', 'linux'].includes(process.platform))
             throw Error('profile_installed_platform');
         const base = process.platform === 'darwin' ? '/Library/Application Support/xiaok-verification' : '/var/lib/xiaok-verification';
+        if (isOrdinaryRouteJobScopeReuseEnabled() && jobScope && ordinaryRouteCachedInJob(jobScope))
+            return Object.freeze({ kind: 'ordinary' });
         if (!probe(base)) {
-            rootAncestors(dirname(base));
+            const paths = ordinaryAbsentAncestors(base, jobScope);
+            ordinaryRouteAclProbeListener?.(paths);
+            if (jobScope)
+                rememberOrdinaryRouteInJob(jobScope);
             return Object.freeze({ kind: 'ordinary' });
         }
+        if (!jobScope)
+            ordinaryAncestorAclMemo = undefined;
         if (process.platform !== 'darwin')
             throw Error('profile_installed_account_adapter_unavailable');
         const uid = process.getuid?.();
@@ -202,6 +268,8 @@ export function readInstalledCurrentProfile() {
         return Object.freeze({ kind: 'protected', index });
     }
     catch {
+        if (!jobScope)
+            ordinaryAncestorAclMemo = undefined;
         return Object.freeze({ kind: 'unavailable', reason: 'migration_authority_unavailable' });
     }
 }

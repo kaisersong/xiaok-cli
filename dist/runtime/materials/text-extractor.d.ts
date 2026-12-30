@@ -21,13 +21,15 @@ export interface MaterialTextExtractionInput {
      * PDF text extraction is a host capability, not a built-in: Desktop ships
      * pdfjs, the CLI does not. Hosts that omit it keep the unsupported contract.
      */
-    pdfToText?: (bytes: Uint8Array) => Promise<string>;
+    pdfToText?: (bytes: Uint8Array, beforeEffects?: () => void) => Promise<string>;
     officeToMarkdown?: (input: {
         absolutePath: string;
         maxOutputChars: number;
         signal?: AbortSignal;
+        beforeEffects?: () => void;
     }) => Promise<OfficeTextExtractionResult>;
     signal?: AbortSignal;
+    beforeEffects?: () => void;
 }
 export interface MaterialTextExtractionResult {
     parseStatus: MaterialParseStatus;

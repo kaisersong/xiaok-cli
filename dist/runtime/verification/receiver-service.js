@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createReceiverUploadSigner } from './receiver-upload-authentication.js';
 import { startControllerIpc } from './controller-ipc.js';
+import { RECEIVER_RPC_LIVENESS_MS } from './receiver-liveness.js';
 import { canonicalVerificationJson as json, parseVerificationTuple, hashVerificationTuple } from './protocol.js';
 import { createReceiverReplySigner } from './receiver-authentication.js';
 /** Private service boundary. Only the installed entry supplies protected identity,
@@ -24,7 +25,7 @@ export async function startReceiverService(input) {
         throw error;
     } }
     current();
-    const server = await startControllerIpc({ socketPath, publicPeerAuthenticated: true,
+    const server = await startControllerIpc({ socketPath, requestTimeoutMs: RECEIVER_RPC_LIVENESS_MS, publicPeerAuthenticated: true,
         acceptPeer(socket) { current(); const peer = readPeer(socket); if (peer && typeof peer.then === 'function') {
             void Promise.resolve(peer).catch(() => { });
             throw Error('receiver_service_peer');

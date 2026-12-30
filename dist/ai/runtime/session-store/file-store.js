@@ -1,6 +1,8 @@
+import { assertSourceSyncCustodyContext, assertSourceSyncCustodyCurrent } from '../../../runtime/task-host/source-sync-custody.js';
+import { sessionReadSdk } from './source-read-sdk.js';
 import { createKnownDirectoryWriterFence } from '../../../runtime/verification/known-directory-writer-fence.js';
 import { SESSION_SCHEMA_VERSION } from './file-session-parser.js';
-import { FileSessionReader } from './file-session-reader.js';
+import { readOriginalSessionReader, readOriginalSessionReaderAlias, FileSessionReader } from './file-session-reader.js';
 import { parseFileSessionSnapshot, readCapturedSessionDocument } from './file-session-parser.js';
 export { parseFileSessionSnapshot, readCapturedFileSession, readCapturedSessionDocument, parseSessionDeletionJournal } from './file-session-parser.js';
 import { assertOrdinarySourceWriterRoute, observeOrdinaryDirectoryWriter } from '../../../runtime/verification/ordinary-source-writer-observation.js';
@@ -141,16 +143,33 @@ const ordinaryReleasePermits = new WeakMap();
 const knownSessionWriters = new WeakMap();
 const acceptedSessionForks = new WeakMap();
 import { nativeJournalLengthData } from '../../../runtime/intent-delegation/data.js';
+const sourceReaders = new WeakMap(), sourceReaderGet = WeakMap.prototype.get, sourceReaderSet = WeakMap.prototype.set, sourceReaderApply = Reflect.apply;
+export function readOriginalFileStoreSession(store, sessionId, context) { const reader = sourceReaderApply(sourceReaderGet, sourceReaders, [store]); if (!reader)
+    throw Error('ORIGINAL_FILE_SESSION_STORE_REQUIRED'); return readOriginalSessionReader(reader, sessionId, context); }
+export function readOriginalFileStoreAlias(store, holder, context) { const reader = sourceReaderApply(sourceReaderGet, sourceReaders, [store]); if (!reader)
+    throw Error('ORIGINAL_FILE_SESSION_STORE_REQUIRED'); return readOriginalSessionReaderAlias(reader, holder, context); }
+const sourceWriters = new WeakMap(), sourcePromise = Promise, sourceResolve = Promise.resolve, sourceReject = Promise.reject;
+function finishSourceCommitCleanup(bodyFailure, operations) {
+    const errors = [];
+    for (let i = 0; i < operations.length; i++)
+        try {
+            operations[i]();
+        }
+        catch (error) {
+            errors.push(error);
+        }
+    if (errors.length)
+        throw new AggregateError(bodyFailure ? [bodyFailure.error, ...errors] : errors, 'source_session_commit_cleanup_failed', { cause: bodyFailure ? bodyFailure.error : errors[0] });
+}
+export function saveOriginalFileStoreSession(store, snapshot, context) { const write = sourceReaderApply(sourceReaderGet, sourceWriters, [store]); if (!write)
+    throw Error('ORIGINAL_FILE_SESSION_STORE_REQUIRED'); assertSourceSyncCustodyContext(context); return write(snapshot, context); }
+const readerPath = FileSessionReader.prototype.getFilePath, readerSnapshot = FileSessionReader.prototype.readSessionSnapshot, readerDeletion = FileSessionReader.prototype.readDeletionJournal;
 export class FileSessionStore {
-    rootDir;
-    atomicWrite;
-    reader;
-    constructor(rootDir = join(getConfigDir(), 'sessions'), atomicWrite = writeFileAtomicallySync) {
-        this.rootDir = rootDir;
-        this.atomicWrite = atomicWrite;
-        this.reader = new FileSessionReader(rootDir);
-        knownSessionWriters.set(this, { fence: createKnownDirectoryWriterFence(rootDir, 'session-root'), closed: false, forks: new Set(), unknownCleanup: new Set() });
-    }
+    #reader;
+    #rootDir;
+    #atomicWrite;
+    constructor(rootDir = join(getConfigDir(), 'sessions'), atomicWrite = writeFileAtomicallySync) { this.#rootDir = rootDir; this.#atomicWrite = atomicWrite; this.#reader = new FileSessionReader(rootDir); sourceReaderApply(sourceReaderSet, sourceReaders, [this, this.#reader]); sourceReaderApply(sourceReaderSet, sourceWriters, [this, (snapshot, context) => { if (this.#atomicWrite !== writeFileAtomicallySync)
+            throw Error('SOURCE_FILE_STORE_ORIGINAL_WRITER_REQUIRED'); assertSourceSyncCustodyCurrent(context); return this.#save(snapshot, undefined, context); }]); knownSessionWriters.set(this, { fence: createKnownDirectoryWriterFence(rootDir, 'session-root'), closed: false, forks: new Set(), unknownCleanup: new Set() }); }
     /** User-only ordinary admission metadata; no all-writer/physical-close grant. */
     fenceKnownWriter(requestSource) {
         const owner = knownSessionWriters.get(this);
@@ -168,7 +187,7 @@ export class FileSessionStore {
             await Promise.all(accepted.map(promise => promise.then(() => undefined, () => undefined)));
             if (owner.unknownCleanup.size)
                 throw new AggregateError([...owner.unknownCleanup], 'session_writer_cleanup_unknown');
-            const lockPath = join(this.rootDir, '.session-store-lock');
+            const lockPath = join(this.#rootDir, '.session-store-lock');
             let release, held;
             try {
                 release = acquireSaveLock(lockPath);
@@ -227,8 +246,8 @@ export class FileSessionStore {
             owner.pending = undefined; });
         return work;
     }
-    assertKnownWriterAdmission(acceptedFork) {
-        const owner = knownSessionWriters.get(this);
+    #assertKnownWriterAdmission(acceptedFork) {
+        const owner = sourceReaderApply(sourceReaderGet, knownSessionWriters, [this]);
         if (!owner)
             throw Error('known_writer_fence_owner');
         const accepted = acceptedFork !== undefined && acceptedSessionForks.get(acceptedFork) === owner;
@@ -238,20 +257,20 @@ export class FileSessionStore {
             throw Error('session_store_closed');
         return owner;
     }
-    commitNotifications = new SessionCommitNotifications();
+    #commitNotifications = new SessionCommitNotifications();
     onCommit(listener) {
-        return this.commitNotifications.subscribe(listener);
+        return this.#commitNotifications.subscribe(listener);
     }
     createSessionId() {
         return `sess_${randomUUID()}`;
     }
     /** Rejects foreign root/source leases before any external recovery side effect. */
     assertIntentNativeLease(sessionId, requestSource, lease) {
-        assertSessionExecutionLease(lease, { root: this.rootDir, sessionIdentity: sessionId, requestSource, allowedKinds: ['direct-mutation', 'recovery'] });
+        assertSessionExecutionLease(lease, { root: this.#rootDir, sessionIdentity: sessionId, requestSource, allowedKinds: ['direct-mutation', 'recovery'] });
     }
     async getIntentNativeLedger(sessionId) { return this.getIntentNativeLedgerSync(sessionId); }
     getIntentNativeLedgerSync(sessionId) {
-        const snapshot = this.readSnapshot(sessionId, true);
+        const snapshot = this.#readSnapshot(sessionId, true);
         if (!snapshot)
             return undefined;
         parseIntentNativeContracts(snapshot.intentDelegation?.nativeContracts, sessionId);
@@ -260,119 +279,119 @@ export class FileSessionStore {
     async recordIntentReceiverPublication(raw) {
         const { input, lease } = consumeIntentReceiverWrite(this, raw);
         this.assertIntentNativeLease(input.sessionId, input.requestSource, lease);
-        const snapshot = this.readSnapshot(input.sessionId, true);
+        const snapshot = this.#readSnapshot(input.sessionId, true);
         if (!snapshot)
             throw Error('intent_receiver_session');
-        this.commitSnapshot(snapshot, undefined, undefined, lease, false, input);
-        const candidate = parseIntentPublicationCandidates(this.readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.candidateId);
+        this.#commitSnapshot(snapshot, undefined, undefined, lease, false, input);
+        const candidate = parseIntentPublicationCandidates(this.#readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.candidateId);
         if (!candidate)
             throw Error('intent_receiver_candidate');
         return candidate;
     }
     async recordIntentVerificationOperation(raw) {
         const { input, lease } = captureIntentVerificationOperation(raw);
-        assertSessionExecutionLease(lease, { root: this.rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, allowedKinds: ['direct-mutation', 'recovery'] });
-        const snapshot = this.readSnapshot(input.sessionId, true);
+        assertSessionExecutionLease(lease, { root: this.#rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, allowedKinds: ['direct-mutation', 'recovery'] });
+        const snapshot = this.#readSnapshot(input.sessionId, true);
         if (!snapshot)
             throw Error('intent_verification_session');
-        this.commitSnapshot(snapshot, undefined, undefined, lease, false, input);
-        const row = parseIntentVerificationExecutions(this.readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.id);
+        this.#commitSnapshot(snapshot, undefined, undefined, lease, false, input);
+        const row = parseIntentVerificationExecutions(this.#readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.id);
         if (!row)
             throw Error('intent_verification_missing');
         return row;
     }
     async observeIntentVerificationEnrollment(raw) {
         const { input, lease } = captureIntentVerificationObservation(raw);
-        assertSessionExecutionLease(lease, { root: this.rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, allowedKinds: ['direct-mutation', 'recovery'] });
-        const snapshot = this.readSnapshot(input.sessionId, true);
+        assertSessionExecutionLease(lease, { root: this.#rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, allowedKinds: ['direct-mutation', 'recovery'] });
+        const snapshot = this.#readSnapshot(input.sessionId, true);
         if (!snapshot)
             throw Error('intent_verification_session');
-        this.commitSnapshot(snapshot, undefined, undefined, lease, false, input);
-        const row = parseIntentVerificationExecutions(this.readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.id);
+        this.#commitSnapshot(snapshot, undefined, undefined, lease, false, input);
+        const row = parseIntentVerificationExecutions(this.#readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.id);
         if (!row)
             throw Error('intent_verification_missing');
         return row;
     }
     async claimIntentVerificationEnrollment(raw) {
         const { input, lease } = captureIntentVerificationClaim(raw);
-        assertSessionExecutionLease(lease, { root: this.rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
-        const snapshot = this.readSnapshot(input.sessionId, true);
+        assertSessionExecutionLease(lease, { root: this.#rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
+        const snapshot = this.#readSnapshot(input.sessionId, true);
         if (!snapshot)
             throw Error('intent_verification_session');
-        this.commitSnapshot(snapshot, undefined, undefined, lease, false, input);
-        const row = parseIntentVerificationExecutions(this.readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.id);
+        this.#commitSnapshot(snapshot, undefined, undefined, lease, false, input);
+        const row = parseIntentVerificationExecutions(this.#readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.id);
         if (!row)
             throw Error('intent_verification_missing');
         return row;
     }
     async reserveIntentVerificationExecution(raw) {
         const { input, lease } = captureIntentVerificationReserve(raw);
-        assertSessionExecutionLease(lease, { root: this.rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
-        const snapshot = this.readSnapshot(input.sessionId, true);
+        assertSessionExecutionLease(lease, { root: this.#rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
+        const snapshot = this.#readSnapshot(input.sessionId, true);
         if (!snapshot)
             throw Error('intent_verification_session');
-        this.commitSnapshot(snapshot, undefined, undefined, lease, false, input);
-        const row = parseIntentVerificationExecutions(this.readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.candidateId === input.candidateId && r.obligationId === input.obligationId);
+        this.#commitSnapshot(snapshot, undefined, undefined, lease, false, input);
+        const row = parseIntentVerificationExecutions(this.#readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.candidateId === input.candidateId && r.obligationId === input.obligationId);
         if (!row)
             throw Error('intent_verification_missing');
         return row;
     }
     async retryIntentPublicationApplication(raw) {
         const { input, lease } = captureIntentPublicationRetry(raw);
-        assertSessionExecutionLease(lease, { root: this.rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
-        const snapshot = this.readSnapshot(input.sessionId, true);
+        assertSessionExecutionLease(lease, { root: this.#rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
+        const snapshot = this.#readSnapshot(input.sessionId, true);
         if (!snapshot)
             throw Error('intent_candidate_session');
-        this.commitSnapshot(snapshot, undefined, undefined, lease, false, input);
-        const row = parseIntentPublicationCandidates(this.readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.candidateId);
+        this.#commitSnapshot(snapshot, undefined, undefined, lease, false, input);
+        const row = parseIntentPublicationCandidates(this.#readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.candidateId);
         if (!row)
             throw Error('intent_candidate_missing');
         return row;
     }
     async observeIntentPublicationApplication(raw) {
         const { input, lease } = captureIntentPublicationObservation(raw);
-        assertSessionExecutionLease(lease, { root: this.rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, allowedKinds: ['direct-mutation', 'recovery'] });
-        const snapshot = this.readSnapshot(input.sessionId, true);
+        assertSessionExecutionLease(lease, { root: this.#rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, allowedKinds: ['direct-mutation', 'recovery'] });
+        const snapshot = this.#readSnapshot(input.sessionId, true);
         if (!snapshot)
             throw Error('intent_candidate_session');
-        this.commitSnapshot(snapshot, undefined, undefined, lease, false, input);
-        const row = parseIntentPublicationCandidates(this.readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.candidateId);
+        this.#commitSnapshot(snapshot, undefined, undefined, lease, false, input);
+        const row = parseIntentPublicationCandidates(this.#readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.candidateId);
         if (!row)
             throw Error('intent_candidate_missing');
         return row;
     }
     async claimIntentPublicationApplication(raw) {
         const { input, lease } = captureIntentPublicationClaim(raw);
-        assertSessionExecutionLease(lease, { root: this.rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
-        const snapshot = this.readSnapshot(input.sessionId, true);
+        assertSessionExecutionLease(lease, { root: this.#rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
+        const snapshot = this.#readSnapshot(input.sessionId, true);
         if (!snapshot)
             throw Error('intent_candidate_session');
-        this.commitSnapshot(snapshot, undefined, undefined, lease, false, input);
-        const row = parseIntentPublicationCandidates(this.readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.candidateId);
+        this.#commitSnapshot(snapshot, undefined, undefined, lease, false, input);
+        const row = parseIntentPublicationCandidates(this.#readSnapshot(input.sessionId, true)?.intentDelegation).find(r => r.id === input.candidateId);
         if (!row)
             throw Error('intent_candidate_missing');
         return row;
     }
     async reserveIntentParentPublicationCandidate(raw) {
         const { input, lease } = consumeIntentParentCandidateWrite(this, raw);
-        assertSessionExecutionLease(lease, { root: this.rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
-        const snapshot = this.readSnapshot(input.sessionId, true);
+        assertSessionExecutionLease(lease, { root: this.#rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
+        const snapshot = this.#readSnapshot(input.sessionId, true);
         if (!snapshot)
             throw Error('intent_candidate_session');
-        this.commitSnapshot(snapshot, undefined, undefined, lease, false, input);
-        const ledger = this.readSnapshot(input.sessionId, true)?.intentDelegation, row = parseIntentPublicationCandidates(ledger).find(r => r.intentId === ledger?.activeIntentId && r.stageId === null);
+        this.#commitSnapshot(snapshot, undefined, undefined, lease, false, input);
+        const ledger = this.#readSnapshot(input.sessionId, true)?.intentDelegation, row = parseIntentPublicationCandidates(ledger).find(r => r.intentId === ledger?.activeIntentId && r.stageId === null);
         if (!row)
             throw Error('intent_candidate_missing');
         return row;
     }
     async reserveIntentPublicationCandidate(raw) {
         const { input, lease } = captureIntentPublicationRequest(raw);
-        assertSessionExecutionLease(lease, { root: this.rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
-        const snapshot = this.readSnapshot(input.sessionId, true);
+        assertSessionExecutionLease(lease, { root: this.#rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
+        const snapshot = this.#readSnapshot(input.sessionId, true);
         if (!snapshot)
             throw Error('intent_candidate_session');
-        this.commitSnapshot(snapshot, undefined, undefined, lease, false, input);
-        const ledger = this.readSnapshot(input.sessionId, true)?.intentDelegation, row = parseIntentPublicationCandidates(ledger).find(r => r.intentId === ledger?.activeIntentId && r.stageId === ledger?.intents.find(i => i.intentId === ledger.activeIntentId)?.activeStageId);
+        this.#commitSnapshot(snapshot, undefined, undefined, lease, false, input);
+        const ledger = this.#readSnapshot(input.sessionId, true)?.intentDelegation, row = parseIntentPublicationCandidates(ledger).find(r => r.intentId === ledger?.activeIntentId && r.stageId === ledger?.intents.find(i => i.intentId === ledger.activeIntentId)?.activeStageId);
         if (!row)
             throw Error('intent_candidate_missing');
         return row;
@@ -381,7 +400,7 @@ export class FileSessionStore {
         const { input, lease } = captureIntentNativeRequest('reserve', raw);
         this.commitNativeIntent(input, lease);
         const intentId = input.nativeAction === 'reserve' ? input.plan.intentId : ('intentId' in input ? input.intentId : '');
-        const row = parseIntentNativeContracts(this.readSnapshot(input.sessionId)?.intentDelegation?.nativeContracts, input.sessionId).find(r => r.intentId === intentId);
+        const row = parseIntentNativeContracts(this.#readSnapshot(input.sessionId)?.intentDelegation?.nativeContracts, input.sessionId).find(r => r.intentId === intentId);
         if (!row)
             throw Error('intent_native_missing');
         return row;
@@ -390,7 +409,7 @@ export class FileSessionStore {
         const { input, lease } = captureIntentNativeRequest('advance', raw);
         this.commitNativeIntent(input, lease);
         const intentId = input.nativeAction === 'reserve' ? input.plan.intentId : ('intentId' in input ? input.intentId : '');
-        const row = parseIntentNativeContracts(this.readSnapshot(input.sessionId)?.intentDelegation?.nativeContracts, input.sessionId).find(r => r.intentId === intentId);
+        const row = parseIntentNativeContracts(this.#readSnapshot(input.sessionId)?.intentDelegation?.nativeContracts, input.sessionId).find(r => r.intentId === intentId);
         if (!row)
             throw Error('intent_native_missing');
         return row;
@@ -399,7 +418,7 @@ export class FileSessionStore {
         const { input, lease } = captureIntentNativeRequest('retry', raw);
         this.commitNativeIntent(input, lease);
         const intentId = input.nativeAction === 'reserve' ? input.plan.intentId : ('intentId' in input ? input.intentId : '');
-        const row = parseIntentNativeContracts(this.readSnapshot(input.sessionId)?.intentDelegation?.nativeContracts, input.sessionId).find(r => r.intentId === intentId);
+        const row = parseIntentNativeContracts(this.#readSnapshot(input.sessionId)?.intentDelegation?.nativeContracts, input.sessionId).find(r => r.intentId === intentId);
         if (!row)
             throw Error('intent_native_missing');
         return row;
@@ -446,13 +465,13 @@ export class FileSessionStore {
             throw Error('ordinary_release_owner_or_cas');
     }
     readOrdinaryReleaseSource(sessionId) {
-        const file = this.getFilePath(sessionId), stat = statIfPresent(file);
+        const file = this.#getFilePath(sessionId), stat = statIfPresent(file);
         if (!stat)
             throw Error('ordinary_release_session_missing');
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024 * 1024 || lstatSync(this.rootDir).isSymbolicLink())
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024 * 1024 || lstatSync(this.#rootDir).isSymbolicLink())
             throw Error('ordinary_release_source_path');
-        if (this.readSessionMigration(sessionId) || this.readDeletionJournal(sessionId)
-            || readSessionAliases(this.rootDir).some(row => row.targetSessionId === sessionId))
+        if (this.readSessionMigration(sessionId) || this.#readDeletionJournal(sessionId)
+            || readSessionAliases(this.#rootDir).some(row => row.targetSessionId === sessionId))
             return null;
         const bytes = readFileSync(file, 'utf8');
         try {
@@ -494,7 +513,7 @@ export class FileSessionStore {
             assertSessionExecutionLease(lease, target);
             return;
         }
-        if (record.store !== this || process.platform !== 'win32' || target.root !== this.rootDir
+        if (record.store !== this || process.platform !== 'win32' || target.root !== this.#rootDir
             || target.sessionIdentity !== record.input.sessionId || target.requestSource !== 'user'
             || !terminal || !('nativeAction' in terminal) || !isDeepStrictEqual(terminal, { ...record.input, nativeAction: 'ownership' }))
             throw Error('invalid_ordinary_release_permit');
@@ -524,81 +543,85 @@ export class FileSessionStore {
         this.commitNativeIntent(input, lease);
     }
     commitNativeIntent(input, lease) {
-        this.assertCommitExecutionLease(input, lease, { root: this.rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, ...(input.nativeAction !== 'advance' || input.phase === 'enrolling' ? { kind: 'direct-mutation' } : { allowedKinds: ['direct-mutation', 'recovery'] }) });
+        this.assertCommitExecutionLease(input, lease, { root: this.#rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, ...(input.nativeAction !== 'advance' || input.phase === 'enrolling' ? { kind: 'direct-mutation' } : { allowedKinds: ['direct-mutation', 'recovery'] }) });
         const ordinary = ordinaryReleasePermits.get(lease);
         if (ordinary) {
             if (ordinary.entered)
                 throw Error('ordinary_release_replay');
             ordinary.entered = true;
         }
-        const snapshot = this.readSnapshot(input.sessionId);
+        const snapshot = this.#readSnapshot(input.sessionId);
         if (!snapshot)
             throw Error('intent_native_session');
-        this.commitSnapshot(snapshot, undefined, undefined, lease, false, input);
+        this.#commitSnapshot(snapshot, undefined, undefined, lease, false, input);
     }
     async recordIntentProducerAction(raw) {
         const { input, lease } = captureIntentProducerRequest(raw);
-        assertSessionExecutionLease(lease, { root: this.rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
-        const snapshot = this.readSnapshot(input.sessionId);
+        assertSessionExecutionLease(lease, { root: this.#rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource, kind: 'direct-mutation' });
+        const snapshot = this.#readSnapshot(input.sessionId);
         if (!snapshot)
             throw Error('intent_producer_session');
-        this.commitSnapshot(snapshot, undefined, undefined, lease, false, input);
+        this.#commitSnapshot(snapshot, undefined, undefined, lease, false, input);
     }
     async recordIntentExecutionTerminal(raw) {
         const { input, lease } = captureIntentExecutionRequest(raw);
-        assertSessionExecutionLease(lease, { root: this.rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource });
-        const snapshot = this.readSnapshot(input.sessionId);
+        assertSessionExecutionLease(lease, { root: this.#rootDir, sessionIdentity: input.sessionId, requestSource: input.requestSource });
+        const snapshot = this.#readSnapshot(input.sessionId);
         if (!snapshot)
             throw Error('intent_execution_session');
-        this.commitSnapshot(snapshot, undefined, undefined, lease, false, input);
+        this.#commitSnapshot(snapshot, undefined, undefined, lease, false, input);
     }
-    observedMutation(method, work) {
+    #observedMutation(method, work, sourceContext) {
         const attempt = { rejected: false, cleanupComplete: false };
         try {
-            return Promise.resolve(work(attempt));
+            const value = work(attempt);
+            return sourceContext === undefined ? Promise.resolve(value) : sourceReaderApply(sourceResolve, sourcePromise, [value]);
         }
         catch (error) {
-            const promise = Promise.reject(error);
+            const promise = sourceContext === undefined ? Promise.reject(error) : sourceReaderApply(sourceReject, sourcePromise, [error]);
             if (attempt.rejected && attempt.cleanupComplete)
-                confirmedPrecommitRejections.set(promise, { store: this, method });
+                sourceReaderApply(sourceReaderSet, confirmedPrecommitRejections, [promise, { store: this, method }]);
             return promise;
         }
     }
-    save(snapshot, options) {
-        return this.observedMutation('save', attempt => { this.commitSnapshot(snapshot, undefined, undefined, options?.lease, false, undefined, attempt); });
+    save(snapshot, options) { return this.#save(snapshot, options); }
+    #save(snapshot, options, sourceContext) {
+        return this.#observedMutation('save', attempt => { if (sourceContext !== undefined)
+            assertSourceSyncCustodyCurrent(sourceContext); this.#commitSnapshot(snapshot, undefined, undefined, options?.lease, false, undefined, attempt, undefined, sourceContext); }, sourceContext);
     }
     compareAndSave(input) {
-        return this.observedMutation('compareAndSave', attempt => {
-            assertSessionExecutionLease(input.lease, { root: this.rootDir, sessionIdentity: input.nextSnapshot.sessionId });
-            return this.commitSnapshot(input.nextSnapshot, input, undefined, undefined, false, undefined, attempt);
+        return this.#observedMutation('compareAndSave', attempt => {
+            assertSessionExecutionLease(input.lease, { root: this.#rootDir, sessionIdentity: input.nextSnapshot.sessionId });
+            return this.#commitSnapshot(input.nextSnapshot, input, undefined, undefined, false, undefined, attempt);
         });
     }
-    mutationInProgress = false;
-    commitSnapshot(snapshot, cas, forkSourceId, executionLease, rootLockHeld = false, terminal, attempt, acceptedFork) {
-        this.assertKnownWriterAdmission(acceptedFork);
-        if (this.mutationInProgress)
+    #mutationInProgress = false;
+    #commitSnapshot(snapshot, cas, forkSourceId, executionLease, rootLockHeld = false, terminal, attempt, acceptedFork, sourceContext) {
+        this.#assertKnownWriterAdmission(acceptedFork);
+        if (this.#mutationInProgress)
             throw Error('session_commit_reentrant');
-        this.mutationInProgress = true;
+        this.#mutationInProgress = true;
         try {
-            return this.commitSnapshotLocked(captureIntentSnapshot(snapshot), cas, forkSourceId, executionLease, rootLockHeld, terminal, attempt, acceptedFork);
+            return this.#commitSnapshotLocked(captureIntentSnapshot(snapshot), cas, forkSourceId, executionLease, rootLockHeld, terminal, attempt, acceptedFork, sourceContext);
         }
         finally {
-            this.mutationInProgress = false;
+            this.#mutationInProgress = false;
         }
     }
-    commitSnapshotLocked(snapshot, cas, forkSourceId, executionLease, rootLockHeld = false, terminal, attempt, acceptedFork) {
-        this.ensureRoot();
-        const lockPath = `${this.getFilePath(snapshot.sessionId)}.save-lock`;
-        const releaseLock = this.acquireWriterMutationLock(lockPath, rootLockHeld, acceptedFork);
+    #commitSnapshotLocked(snapshot, cas, forkSourceId, executionLease, rootLockHeld = false, terminal, attempt, acceptedFork, sourceContext) {
+        this.#ensureRoot(sourceContext);
+        const lockPath = `${this.#getFilePath(snapshot.sessionId)}.save-lock`;
+        const releaseLock = this.#acquireWriterMutationLock(lockPath, rootLockHeld, acceptedFork, sourceContext);
         let releaseExecution = () => { };
+        let sourceBodyFailure;
         try {
             const ordinary = executionLease && ordinaryReleasePermits.get(executionLease);
             if (ordinary)
-                this.assertCommitExecutionLease(terminal, executionLease, { root: this.rootDir, sessionIdentity: snapshot.sessionId, requestSource: 'user' });
-            releaseExecution = acquireSessionStoreExecutionGuard(this.rootDir, snapshot.sessionId, cas?.lease ?? (ordinary ? undefined : executionLease), true);
-            if (this.readDeletionJournal(snapshot.sessionId))
+                this.assertCommitExecutionLease(terminal, executionLease, { root: this.#rootDir, sessionIdentity: snapshot.sessionId, requestSource: 'user' });
+            releaseExecution = acquireSessionStoreExecutionGuard(this.#rootDir, snapshot.sessionId, cas?.lease ?? (ordinary ? undefined : executionLease), true, sourceContext);
+            if (this.#readDeletionJournal(snapshot.sessionId, undefined, sourceContext))
                 throw new Error('session_deleted');
-            const previous = this.readSnapshot(snapshot.sessionId, terminal !== undefined && ('nativeAction' in terminal || 'publicationAction' in terminal));
+            const previous = this.#readSnapshot(snapshot.sessionId, terminal !== undefined && ('nativeAction' in terminal || 'publicationAction' in terminal), sourceContext);
             if (ordinary) {
                 const source = this.readOrdinaryReleaseSource(snapshot.sessionId);
                 if (!source || source.bytes !== ordinary.sourceBytes || !previous)
@@ -612,20 +635,20 @@ export class FileSessionStore {
                 if (!previous)
                     throw Error('intent_execution_session');
                 if ('publicationAction' in terminal) {
-                    this.assertCommitExecutionLease(terminal, executionLease, { root: this.rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource, ...((terminal.publicationAction === 'observe' || terminal.publicationAction === 'receiver' && (terminal.action.kind === 'observe' || terminal.action.kind === 'retire') || terminal.publicationAction === 'verification' && (terminal.verificationAction === 'observe-enrollment' || terminal.verificationAction === 'operation' && terminal.action.kind === 'observe')) ? { allowedKinds: ['direct-mutation', 'recovery'] } : { kind: 'direct-mutation' }) });
+                    this.assertCommitExecutionLease(terminal, executionLease, { root: this.#rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource, ...((terminal.publicationAction === 'observe' || terminal.publicationAction === 'receiver' && (terminal.action.kind === 'observe' || terminal.action.kind === 'retire') || terminal.publicationAction === 'verification' && (terminal.verificationAction === 'observe-enrollment' || terminal.verificationAction === 'operation' && terminal.action.kind === 'observe')) ? { allowedKinds: ['direct-mutation', 'recovery'] } : { kind: 'direct-mutation' }) });
                     snapshot = applyIntentPublicationMutation(previous, terminal);
                 }
                 else if ('nativeAction' in terminal) {
-                    this.assertCommitExecutionLease(terminal, executionLease, { root: this.rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource, ...(terminal.nativeAction !== 'advance' || terminal.phase === 'enrolling' ? { kind: 'direct-mutation' } : { allowedKinds: ['direct-mutation', 'recovery'] }) });
+                    this.assertCommitExecutionLease(terminal, executionLease, { root: this.#rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource, ...(terminal.nativeAction !== 'advance' || terminal.phase === 'enrolling' ? { kind: 'direct-mutation' } : { allowedKinds: ['direct-mutation', 'recovery'] }) });
                     snapshot = applyIntentNativeMutation(previous, terminal);
                 }
                 else if ('action' in terminal) {
-                    this.assertCommitExecutionLease(terminal, executionLease, { root: this.rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource, kind: 'direct-mutation' });
+                    this.assertCommitExecutionLease(terminal, executionLease, { root: this.#rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource, kind: 'direct-mutation' });
                     snapshot = applyIntentProducerAction(previous, terminal, producerRoutes);
                 }
                 else {
                     const existing = previous.intentDelegation?.intents.find(i => i.intentId === terminal.intentId)?.executionTerminals?.find((e) => e.kind === terminal.kind && e.identity === terminal.identity && e.status === terminal.status && e.recordedAt === terminal.recordedAt);
-                    this.assertCommitExecutionLease(terminal, executionLease, { root: this.rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource, ...(existing ? {} : { kind: 'direct-mutation' }) });
+                    this.assertCommitExecutionLease(terminal, executionLease, { root: this.#rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource, ...(existing ? {} : { kind: 'direct-mutation' }) });
                     snapshot = appendIntentExecutionTerminal(previous, terminal);
                 }
             }
@@ -637,20 +660,20 @@ export class FileSessionStore {
                     assertIntentPublicationRoute(previous?.intentDelegation, publicationRoute, publicationCandidateId);
                 if (producerRoutes !== undefined)
                     assertIntentProducerRoutesCurrent(previous?.intentDelegation, producerRoutes);
-                this.assertCommitExecutionLease(terminal, executionLease, { root: this.rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource });
-                const actual = this.readSnapshot(snapshot.sessionId, terminal !== undefined && ('nativeAction' in terminal || 'publicationAction' in terminal));
+                this.assertCommitExecutionLease(terminal, executionLease, { root: this.#rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource });
+                const actual = this.#readSnapshot(snapshot.sessionId, terminal !== undefined && ('nativeAction' in terminal || 'publicationAction' in terminal), sourceContext);
                 if (!actual || intentProducerLedgerHash(actual.intentDelegation) !== intentProducerLedgerHash(previous.intentDelegation) || actual.storeRevision !== previous.storeRevision || actual.historyDigest !== previous.historyDigest)
                     throw Error('intent_fact_changed');
                 return { storeRevision: previous.storeRevision, historyDigest: previous.historyDigest };
             }
             const protectedObservationClosure = mergeProtectedObservationClosures(previous?.protectedObservationClosure, snapshot.protectedObservationClosure);
             for (const reference of protectedObservationClosure?.observations ?? []) {
-                if (this.readDeletionJournal(reference.sourceSessionId))
+                if (this.#readDeletionJournal(reference.sourceSessionId, undefined, sourceContext))
                     throw new Error('session_observation_source_deleted');
             }
             if (cas)
-                assertSessionExecutionLease(cas.lease, { root: this.rootDir, sessionIdentity: snapshot.sessionId });
-            const forkSource = forkSourceId ? this.readSnapshot(forkSourceId) : undefined;
+                assertSessionExecutionLease(cas.lease, { root: this.#rootDir, sessionIdentity: snapshot.sessionId });
+            const forkSource = forkSourceId ? this.#readSnapshot(forkSourceId, false, sourceContext) : undefined;
             if (forkSourceId && !forkSource)
                 throw Error('session_fork_source_missing');
             let durableSnapshot;
@@ -674,20 +697,20 @@ export class FileSessionStore {
                 throw error;
             }
             if (cas)
-                assertSessionExecutionLease(cas.lease, { root: this.rootDir, sessionIdentity: snapshot.sessionId });
-            if (!isDeepStrictEqual(this.readSnapshot(snapshot.sessionId, terminal !== undefined && ('nativeAction' in terminal || 'publicationAction' in terminal))?.intentDelegation, previous?.intentDelegation))
+                assertSessionExecutionLease(cas.lease, { root: this.#rootDir, sessionIdentity: snapshot.sessionId });
+            if (!isDeepStrictEqual(this.#readSnapshot(snapshot.sessionId, terminal !== undefined && ('nativeAction' in terminal || 'publicationAction' in terminal), sourceContext)?.intentDelegation, previous?.intentDelegation))
                 throw Error('intent_commit_original_changed');
             assertIntentSessionCommit(previous, durableSnapshot, forkSource ?? undefined, terminal !== undefined && !('nativeAction' in terminal) && !('publicationAction' in terminal) && !('action' in terminal), terminal !== undefined && !('nativeAction' in terminal) && !('publicationAction' in terminal) && 'action' in terminal, terminal !== undefined && 'nativeAction' in terminal, terminal !== undefined && 'publicationAction' in terminal, terminal !== undefined && 'verificationAction' in terminal, terminal !== undefined && 'publicationAction' in terminal && terminal.publicationAction === 'receiver' ? (terminal.action.kind === 'project' ? 'projection' : true) : false);
             if (producerRoutes !== undefined) {
                 assertIntentProducerRoutesCurrent(previous?.intentDelegation, producerRoutes);
-                if (!isDeepStrictEqual(this.readSnapshot(snapshot.sessionId, terminal !== undefined && ('nativeAction' in terminal || 'publicationAction' in terminal))?.intentDelegation, previous?.intentDelegation))
+                if (!isDeepStrictEqual(this.#readSnapshot(snapshot.sessionId, terminal !== undefined && ('nativeAction' in terminal || 'publicationAction' in terminal), sourceContext)?.intentDelegation, previous?.intentDelegation))
                     throw Error('intent_commit_original_changed');
             }
             if (publicationRoute !== undefined)
                 assertIntentPublicationRoute(previous?.intentDelegation, publicationRoute, publicationCandidateId);
             if (terminal)
-                this.assertCommitExecutionLease(terminal, executionLease, { root: this.rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource, ...('publicationAction' in terminal ? ((terminal.publicationAction === 'observe' || terminal.publicationAction === 'receiver' && (terminal.action.kind === 'observe' || terminal.action.kind === 'retire') || terminal.publicationAction === 'verification' && (terminal.verificationAction === 'observe-enrollment' || terminal.verificationAction === 'operation' && terminal.action.kind === 'observe')) ? { allowedKinds: ['direct-mutation', 'recovery'] } : { kind: 'direct-mutation' }) : 'nativeAction' in terminal ? (terminal.nativeAction !== 'advance' || terminal.phase === 'enrolling' ? { kind: 'direct-mutation' } : { allowedKinds: ['direct-mutation', 'recovery'] }) : 'action' in terminal ? { kind: 'direct-mutation' } : {}) });
-            if (terminal && !isDeepStrictEqual(this.readSnapshot(snapshot.sessionId, terminal !== undefined && ('nativeAction' in terminal || 'publicationAction' in terminal))?.intentDelegation, previous?.intentDelegation))
+                this.assertCommitExecutionLease(terminal, executionLease, { root: this.#rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource, ...('publicationAction' in terminal ? ((terminal.publicationAction === 'observe' || terminal.publicationAction === 'receiver' && (terminal.action.kind === 'observe' || terminal.action.kind === 'retire') || terminal.publicationAction === 'verification' && (terminal.verificationAction === 'observe-enrollment' || terminal.verificationAction === 'operation' && terminal.action.kind === 'observe')) ? { allowedKinds: ['direct-mutation', 'recovery'] } : { kind: 'direct-mutation' }) : 'nativeAction' in terminal ? (terminal.nativeAction !== 'advance' || terminal.phase === 'enrolling' ? { kind: 'direct-mutation' } : { allowedKinds: ['direct-mutation', 'recovery'] }) : 'action' in terminal ? { kind: 'direct-mutation' } : {}) });
+            if (terminal && !isDeepStrictEqual(this.#readSnapshot(snapshot.sessionId, terminal !== undefined && ('nativeAction' in terminal || 'publicationAction' in terminal), sourceContext)?.intentDelegation, previous?.intentDelegation))
                 throw Error('intent_commit_original_changed');
             if (ordinary) {
                 this.assertOrdinaryReleaseDelta(previous, durableSnapshot, ordinary);
@@ -696,15 +719,15 @@ export class FileSessionStore {
                     throw Error('ordinary_release_source_changed');
             }
             assertOrdinarySourceWriterRoute();
-            assertSynchronousWrite(this.atomicWrite(this.getFilePath(snapshot.sessionId), JSON.stringify(document, null, 2), durability));
-            assertSynchronousWrite(this.atomicWrite(join(this.rootDir, 'last_session'), snapshot.sessionId, durability));
+            assertSynchronousWrite(this.#atomicWrite(this.#getFilePath(snapshot.sessionId), JSON.stringify(document, null, 2), sourceContext === undefined ? durability : { ...durability, sourceContext }));
+            assertSynchronousWrite(this.#atomicWrite(join(this.#rootDir, 'last_session'), snapshot.sessionId, sourceContext === undefined ? durability : { ...durability, sourceContext }));
             if (producerRoutes !== undefined)
                 assertIntentProducerRoutesCurrent(previous?.intentDelegation, producerRoutes);
             if (publicationRoute !== undefined)
                 assertIntentPublicationRoute(previous?.intentDelegation, publicationRoute, publicationCandidateId);
             if (terminal) {
-                this.assertCommitExecutionLease(terminal, executionLease, { root: this.rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource, ...('publicationAction' in terminal ? ((terminal.publicationAction === 'observe' || terminal.publicationAction === 'receiver' && (terminal.action.kind === 'observe' || terminal.action.kind === 'retire') || terminal.publicationAction === 'verification' && (terminal.verificationAction === 'observe-enrollment' || terminal.verificationAction === 'operation' && terminal.action.kind === 'observe')) ? { allowedKinds: ['direct-mutation', 'recovery'] } : { kind: 'direct-mutation' }) : 'nativeAction' in terminal ? (terminal.nativeAction !== 'advance' || terminal.phase === 'enrolling' ? { kind: 'direct-mutation' } : { allowedKinds: ['direct-mutation', 'recovery'] }) : 'action' in terminal ? { kind: 'direct-mutation' } : {}) });
-                if (intentProducerLedgerHash(this.readSnapshot(snapshot.sessionId, terminal !== undefined && ('nativeAction' in terminal || 'publicationAction' in terminal))?.intentDelegation) !== intentProducerLedgerHash(durableSnapshot.intentDelegation))
+                this.assertCommitExecutionLease(terminal, executionLease, { root: this.#rootDir, sessionIdentity: terminal.sessionId, requestSource: terminal.requestSource, ...('publicationAction' in terminal ? ((terminal.publicationAction === 'observe' || terminal.publicationAction === 'receiver' && (terminal.action.kind === 'observe' || terminal.action.kind === 'retire') || terminal.publicationAction === 'verification' && (terminal.verificationAction === 'observe-enrollment' || terminal.verificationAction === 'operation' && terminal.action.kind === 'observe')) ? { allowedKinds: ['direct-mutation', 'recovery'] } : { kind: 'direct-mutation' }) : 'nativeAction' in terminal ? (terminal.nativeAction !== 'advance' || terminal.phase === 'enrolling' ? { kind: 'direct-mutation' } : { allowedKinds: ['direct-mutation', 'recovery'] }) : 'action' in terminal ? { kind: 'direct-mutation' } : {}) });
+                if (intentProducerLedgerHash(this.#readSnapshot(snapshot.sessionId, terminal !== undefined && ('nativeAction' in terminal || 'publicationAction' in terminal), sourceContext)?.intentDelegation) !== intentProducerLedgerHash(durableSnapshot.intentDelegation))
                     throw Error('intent_producer_readback');
             }
             if (ordinary) {
@@ -712,41 +735,49 @@ export class FileSessionStore {
                 if (!source || !isDeepStrictEqual(JSON.parse(source.bytes), JSON.parse(JSON.stringify(document))))
                     throw Error('ordinary_release_readback');
             }
-            this.commitNotifications.publish(durableSnapshot);
+            this.#commitNotifications.publish(durableSnapshot);
             return { storeRevision: durableSnapshot.storeRevision, historyDigest: durableSnapshot.historyDigest };
         }
+        catch (error) {
+            sourceBodyFailure = { error };
+            throw error;
+        }
         finally {
-            try {
-                releaseExecution();
+            if (sourceContext === undefined) {
+                try {
+                    releaseExecution();
+                }
+                finally {
+                    releaseLock();
+                }
             }
-            finally {
-                releaseLock();
-            }
+            else
+                finishSourceCommitCleanup(sourceBodyFailure, [releaseExecution, releaseLock]);
             if (attempt)
                 attempt.cleanupComplete = true;
         }
     }
     async loadSessionAlias(holder) { return this.loadSessionAliasSync(holder); }
-    loadSessionAliasSync(holder) { return this.reader.loadSessionAliasSync(holder); }
+    loadSessionAliasSync(holder) { return this.#reader.loadSessionAliasSync(holder); }
     async getSessionAliases(sessionId) {
-        this.getFilePath(sessionId);
-        return readSessionAliases(this.rootDir).filter(row => row.targetSessionId === sessionId && row.state !== 'released');
+        this.#getFilePath(sessionId);
+        return readSessionAliases(this.#rootDir).filter(row => row.targetSessionId === sessionId && row.state !== 'released');
     }
     async registerSessionAlias(input) {
         if (input.requestSource !== 'user' && input.requestSource !== 'agent')
             throw Error('session_alias_request_source_denied');
         const binding = captureSessionAlias(input);
-        assertSessionExecutionLease(input.lease, { root: this.rootDir, sessionIdentity: binding.targetSessionId });
-        this.ensureRoot();
-        const release = this.acquireWriterMutationLock(`${this.getFilePath(binding.targetSessionId)}.save-lock`);
+        assertSessionExecutionLease(input.lease, { root: this.#rootDir, sessionIdentity: binding.targetSessionId });
+        this.#ensureRoot();
+        const release = this.#acquireWriterMutationLock(`${this.#getFilePath(binding.targetSessionId)}.save-lock`);
         try {
-            assertSessionExecutionLease(input.lease, { root: this.rootDir, sessionIdentity: binding.targetSessionId });
-            if (this.readDeletionJournal(binding.targetSessionId))
+            assertSessionExecutionLease(input.lease, { root: this.#rootDir, sessionIdentity: binding.targetSessionId });
+            if (this.#readDeletionJournal(binding.targetSessionId))
                 throw Error('session_deleted');
-            const target = this.readSnapshot(binding.targetSessionId);
+            const target = this.#readSnapshot(binding.targetSessionId);
             if (!target?.executionProtected)
                 throw Error('session_alias_initialized_target_required');
-            return registerSessionAliasLocked(this.rootDir, binding);
+            return registerSessionAliasLocked(this.#rootDir, binding);
         }
         finally {
             release();
@@ -756,11 +787,11 @@ export class FileSessionStore {
         if (input.requestSource !== 'user')
             throw Error('session_alias_request_source_denied');
         const binding = captureSessionAlias(input);
-        assertSessionExecutionLease(input.lease, { root: this.rootDir, sessionIdentity: binding.targetSessionId });
-        const release = this.acquireWriterMutationLock(`${this.getFilePath(binding.targetSessionId)}.save-lock`);
+        assertSessionExecutionLease(input.lease, { root: this.#rootDir, sessionIdentity: binding.targetSessionId });
+        const release = this.#acquireWriterMutationLock(`${this.#getFilePath(binding.targetSessionId)}.save-lock`);
         try {
-            assertSessionExecutionLease(input.lease, { root: this.rootDir, sessionIdentity: binding.targetSessionId });
-            releaseSessionAliasLocked(this.rootDir, binding);
+            assertSessionExecutionLease(input.lease, { root: this.#rootDir, sessionIdentity: binding.targetSessionId });
+            releaseSessionAliasLocked(this.#rootDir, binding);
         }
         finally {
             release();
@@ -770,19 +801,19 @@ export class FileSessionStore {
     async deleteSession(input) {
         if (input.requestSource !== 'user')
             throw new Error('session_delete_request_source_denied');
-        const file = this.getFilePath(input.sessionId), censusBudget = createCompoundDeletionBudget();
-        this.ensureRoot();
-        if (lstatSync(this.rootDir).isSymbolicLink())
+        const file = this.#getFilePath(input.sessionId), censusBudget = createCompoundDeletionBudget();
+        this.#ensureRoot();
+        if (lstatSync(this.#rootDir).isSymbolicLink())
             throw new Error('session_delete_unsafe_root');
-        const release = this.acquireWriterMutationLock(`${file}.save-lock`);
+        const release = this.#acquireWriterMutationLock(`${file}.save-lock`);
         let releaseExecution = () => { };
         let releaseDescendants = () => { };
         try {
-            releaseExecution = acquireSessionStoreExecutionGuard(this.rootDir, input.sessionId, input.executionLease, true);
+            releaseExecution = acquireSessionStoreExecutionGuard(this.#rootDir, input.sessionId, input.executionLease, true);
             if (this.readSessionMigration(input.sessionId))
                 throw Error('MIGRATED_SESSION');
-            assertNoSessionAliases(this.rootDir, input.sessionId);
-            let journal = this.readDeletionJournal(input.sessionId, censusBudget);
+            assertNoSessionAliases(this.#rootDir, input.sessionId);
+            let journal = this.#readDeletionJournal(input.sessionId, censusBudget);
             const stat = statIfPresent(file);
             if (stat && (!stat.isFile() || stat.isSymbolicLink()))
                 throw new Error('session_delete_unsafe_snapshot');
@@ -796,7 +827,7 @@ export class FileSessionStore {
                 assertNoIntentNativeJournal(document);
                 if (document.schemaVersion !== SESSION_SCHEMA_VERSION || document.sessionId !== input.sessionId)
                     throw Error('session_delete_invalid_snapshot');
-                releaseDescendants = holdCompoundDeletionCensus(this.rootDir, document, bytes.length, censusBudget);
+                releaseDescendants = holdCompoundDeletionCensus(this.#rootDir, document, bytes.length, censusBudget);
             }
             if (!journal) {
                 if (!bytes)
@@ -831,7 +862,7 @@ export class FileSessionStore {
             if (journal.state === 'pending') {
                 if (bytes)
                     unlinkSync(file);
-                const last = join(this.rootDir, 'last_session');
+                const last = join(this.#rootDir, 'last_session');
                 const lastStat = statIfPresent(last);
                 if (lastStat) {
                     if (!lastStat.isFile() || lastStat.isSymbolicLink())
@@ -839,7 +870,7 @@ export class FileSessionStore {
                     if (readFileSync(last, 'utf8').trim() === input.sessionId)
                         unlinkSync(last);
                 }
-                syncDirectoryTreeStrict(this.rootDir);
+                syncDirectoryTreeStrict(this.#rootDir);
                 journal = { ...journal, state: 'committed' };
                 this.writeDeletionJournal(journal);
             }
@@ -859,14 +890,14 @@ export class FileSessionStore {
             }
         }
     }
-    migrationPath(sessionId) { return this.reader.migrationPath(sessionId); }
-    readSessionMigration(sessionId) { return this.reader.readSessionMigration(sessionId); }
+    migrationPath(sessionId) { return this.#reader.migrationPath(sessionId); }
+    readSessionMigration(sessionId) { return this.#reader.readSessionMigration(sessionId); }
     async getSessionMigration(sessionId) { return this.readSessionMigration(sessionId); }
     async exportSessionForMigration(input) {
-        assertSessionExecutionLease(input.lease, { root: this.rootDir, sessionIdentity: input.sessionId });
-        const release = this.acquireMutationLock(`${this.getFilePath(input.sessionId)}.save-lock`);
+        assertSessionExecutionLease(input.lease, { root: this.#rootDir, sessionIdentity: input.sessionId });
+        const release = this.#acquireMutationLock(`${this.#getFilePath(input.sessionId)}.save-lock`);
         try {
-            const snapshot = this.readSnapshot(input.sessionId);
+            const snapshot = this.#readSnapshot(input.sessionId);
             if (!snapshot)
                 throw Error('session_not_found');
             return { snapshot: freezeMigrationSnapshot(snapshot), snapshotHash: computeSessionSnapshotHash(snapshot), storeRevision: snapshot.storeRevision ?? 0, historyDigest: snapshot.historyDigest ?? computeSessionHistoryDigest(snapshot) };
@@ -876,51 +907,51 @@ export class FileSessionStore {
         }
     }
     async markSessionMigrated(input) {
-        if (this.mutationInProgress)
+        if (this.#mutationInProgress)
             throw Error('session_commit_reentrant');
-        this.mutationInProgress = true;
+        this.#mutationInProgress = true;
         try {
             return this.markSessionMigratedLocked(input);
         }
         finally {
-            this.mutationInProgress = false;
+            this.#mutationInProgress = false;
         }
     }
     markSessionMigratedLocked(input) {
-        assertSessionExecutionLease(input.lease, { root: this.rootDir, sessionIdentity: input.sessionId });
+        assertSessionExecutionLease(input.lease, { root: this.#rootDir, sessionIdentity: input.sessionId });
         const marker = migrationMarkerFromInput(input);
-        const release = this.acquireWriterMutationLock(`${this.getFilePath(input.sessionId)}.save-lock`);
+        const release = this.#acquireWriterMutationLock(`${this.#getFilePath(input.sessionId)}.save-lock`);
         try {
             const previous = this.readSessionMigration(input.sessionId);
             if (previous && !isDeepStrictEqual(previous, marker))
                 throw Error('session_migration_conflict');
             if (!previous) {
-                const snapshot = this.readSnapshot(input.sessionId);
+                const snapshot = this.#readSnapshot(input.sessionId);
                 assertNoIntentNativeJournal(snapshot);
                 if (!snapshot || (snapshot.storeRevision ?? 0) !== input.expectedStoreRevision || computeSessionSnapshotHash(snapshot) !== input.expectedSnapshotHash)
                     throw Error('session_migration_snapshot_changed');
             }
             assertOrdinarySourceWriterRoute();
-            const directory = join(this.rootDir, '.migrations');
+            const directory = join(this.#rootDir, '.migrations');
             mkdirSync(directory, { recursive: true, mode: 0o700 });
             if (lstatSync(directory).isSymbolicLink())
                 throw Error('session_migration_invalid');
-            assertSessionExecutionLease(input.lease, { root: this.rootDir, sessionIdentity: input.sessionId });
+            assertSessionExecutionLease(input.lease, { root: this.#rootDir, sessionIdentity: input.sessionId });
             assertOrdinarySourceWriterRoute();
-            assertSynchronousWrite(this.atomicWrite(this.migrationPath(input.sessionId), JSON.stringify(marker), { requireDirectorySync: true }));
+            assertSynchronousWrite(this.#atomicWrite(this.migrationPath(input.sessionId), JSON.stringify(marker), { requireDirectorySync: true }));
             return marker;
         }
         finally {
             release();
         }
     }
-    acquireWriterMutationLock(sessionLock, rootLockHeld = false, acceptedFork) {
-        const owner = this.assertKnownWriterAdmission(acceptedFork);
+    #acquireWriterMutationLock(sessionLock, rootLockHeld = false, acceptedFork, sourceContext) {
+        const owner = this.#assertKnownWriterAdmission(acceptedFork);
         assertOrdinarySourceWriterRoute();
-        const release = this.acquireMutationLock(sessionLock, rootLockHeld);
+        const release = this.#acquireMutationLock(sessionLock, rootLockHeld, sourceContext);
         try {
             owner.fence.assertOpen();
-            observeOrdinaryDirectoryWriter(this.rootDir, 'session-root');
+            observeOrdinaryDirectoryWriter(this.#rootDir, 'session-root');
             assertOrdinarySourceWriterRoute();
             return release;
         }
@@ -934,19 +965,26 @@ export class FileSessionStore {
             throw error;
         }
     }
-    acquireMutationLock(sessionLock, rootLockHeld = false) {
-        const releaseRoot = rootLockHeld ? () => { } : acquireSaveLock(join(this.rootDir, '.session-store-lock'));
+    #acquireMutationLock(sessionLock, rootLockHeld = false, sourceContext) {
+        const releaseRoot = rootLockHeld ? () => { } : acquireSaveLock(join(this.#rootDir, '.session-store-lock'), sourceContext);
         try {
-            const releaseSession = acquireSaveLock(sessionLock);
-            return () => { try {
-                releaseSession();
+            const releaseSession = acquireSaveLock(sessionLock, sourceContext);
+            return () => { if (sourceContext === undefined) {
+                try {
+                    releaseSession();
+                }
+                finally {
+                    releaseRoot();
+                }
             }
-            finally {
-                releaseRoot();
-            } };
+            else
+                finishSourceCommitCleanup(undefined, [releaseSession, releaseRoot]); };
         }
         catch (error) {
-            releaseRoot();
+            if (sourceContext === undefined)
+                releaseRoot();
+            else
+                finishSourceCommitCleanup({ error }, [releaseRoot]);
             throw error;
         }
     }
@@ -961,7 +999,7 @@ export class FileSessionStore {
         finally {
             directory.closeSync();
         } return names; };
-        const ids = new Set(enumerate(this.rootDir).filter(name => name.endsWith('.json') && name !== '.session-aliases.json').map(name => name.slice(0, -5)));
+        const ids = new Set(enumerate(this.#rootDir).filter(name => name.endsWith('.json') && name !== '.session-aliases.json').map(name => name.slice(0, -5)));
         const deletionDirectory = this.deletionDirectory();
         if (existsSync(deletionDirectory))
             for (const name of enumerate(deletionDirectory)) {
@@ -974,7 +1012,7 @@ export class FileSessionStore {
                 continue;
             let references;
             try {
-                const journal = this.readDeletionJournal(id, budget), file = this.getFilePath(id), stat = statIfPresent(file);
+                const journal = this.#readDeletionJournal(id, budget), file = this.#getFilePath(id), stat = statIfPresent(file);
                 if (journal?.state === 'committed' && !stat)
                     continue;
                 if (stat && (!stat.isFile() || stat.isSymbolicLink()))
@@ -1002,23 +1040,23 @@ export class FileSessionStore {
                 throw new Error('session_referenced_by_surviving_snapshot');
         }
     }
-    deletionDirectory() { return this.reader.deletionDirectory(); }
-    readDeletionJournal(sessionId, budget) { return this.reader.readDeletionJournal(sessionId, budget); }
+    deletionDirectory() { return this.#reader.deletionDirectory(); }
+    #readDeletionJournal(sessionId, budget, sourceContext) { return sourceReaderApply(readerDeletion, this.#reader, [sessionId, budget, sourceContext]); }
     writeDeletionJournal(journal) {
         const directory = this.deletionDirectory();
         mkdirSync(directory, { recursive: true, mode: 0o700 });
         const bytes = JSON.stringify(journal);
         if (Buffer.byteLength(bytes) > 8 * 1024 * 1024)
             throw new Error('session_delete_journal_budget');
-        assertSynchronousWrite(this.atomicWrite(join(directory, `${journal.sessionId}.json`), bytes, { requireDirectorySync: true }));
+        assertSynchronousWrite(this.#atomicWrite(join(directory, `${journal.sessionId}.json`), bytes, { requireDirectorySync: true }));
     }
     async loadLast() {
-        const lastFile = join(this.rootDir, 'last_session');
+        const lastFile = join(this.#rootDir, 'last_session');
         if (existsSync(lastFile)) {
             try {
                 const sessionId = readFileSync(lastFile, 'utf8').trim();
                 if (sessionId) {
-                    const snapshot = this.readSnapshot(sessionId);
+                    const snapshot = this.#readSnapshot(sessionId);
                     if (snapshot) {
                         return snapshot;
                     }
@@ -1039,16 +1077,16 @@ export class FileSessionStore {
     /** Main admission fences may need a canonical read without yielding between
      * their final permission check and a native request. Same parser as load. */
     loadSync(sessionId) {
-        return this.readSnapshot(sessionId);
+        return this.#readSnapshot(sessionId);
     }
     readIdentity(sessionId) {
         if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,255}$/.test(sessionId))
             return null;
-        const identity = readNativeSessionIdentity(this.getFilePath(sessionId));
+        const identity = readNativeSessionIdentity(this.#getFilePath(sessionId));
         return identity?.sessionId === sessionId ? identity : null;
     }
     async list() {
-        if (!existsSync(this.rootDir)) {
+        if (!existsSync(this.#rootDir)) {
             return [];
         }
         const snapshots = this.readSnapshots();
@@ -1064,7 +1102,7 @@ export class FileSessionStore {
     fork(sessionId) {
         let owner;
         try {
-            owner = this.assertKnownWriterAdmission();
+            owner = this.#assertKnownWriterAdmission();
         }
         catch (error) {
             return Promise.reject(error);
@@ -1080,9 +1118,9 @@ export class FileSessionStore {
         return accepted;
     }
     async forkAccepted(sessionId, acceptedFork, owner) {
-        if (this.assertKnownWriterAdmission(acceptedFork) !== owner)
+        if (this.#assertKnownWriterAdmission(acceptedFork) !== owner)
             throw Error('known_writer_fence_owner');
-        const lockPath = join(this.rootDir, '.session-store-lock');
+        const lockPath = join(this.#rootDir, '.session-store-lock');
         let releaseRoot, releaseSource = () => { };
         let held, executionAttempted = false;
         const checkReleased = () => { try {
@@ -1094,13 +1132,13 @@ export class FileSessionStore {
                 throw error;
         } };
         try {
-            this.ensureRoot();
+            this.#ensureRoot();
             releaseRoot = acquireSaveLock(lockPath);
             const stat = lstatSync(lockPath);
             held = { device: stat.dev, inode: stat.ino, bytes: readFileSync(lockPath, 'utf8') };
             owner.fence.assertOpen();
             executionAttempted = true;
-            releaseSource = acquireSessionStoreExecutionGuard(this.rootDir, sessionId, undefined, true);
+            releaseSource = acquireSessionStoreExecutionGuard(this.#rootDir, sessionId, undefined, true);
         }
         catch (error) {
             if (!releaseRoot || executionAttempted)
@@ -1159,7 +1197,7 @@ export class FileSessionStore {
                     ? cloneSessionSkillExecutionState(source.skillExecution)
                     : undefined,
             };
-            const committed = this.commitSnapshot(forked, undefined, source.sessionId, undefined, true, undefined, undefined, acceptedFork);
+            const committed = this.#commitSnapshot(forked, undefined, source.sessionId, undefined, true, undefined, undefined, acceptedFork);
             result = { ...forked, ...committed };
         }
         catch (error) {
@@ -1191,22 +1229,22 @@ export class FileSessionStore {
             throw bodyError;
         return result;
     }
-    readSnapshot(sessionId, preserveIntent = false) { return this.reader.readSessionSnapshot(sessionId, preserveIntent); }
-    getFilePath(sessionId) { return this.reader.getFilePath(sessionId); }
-    ensureRoot() {
+    #readSnapshot(sessionId, preserveIntent = false, sourceContext) { return sourceReaderApply(readerSnapshot, this.#reader, [sessionId, preserveIntent, sourceContext]); }
+    #getFilePath(sessionId) { return sourceReaderApply(readerPath, this.#reader, [sessionId]); }
+    #ensureRoot(sourceContext) {
         assertOrdinarySourceWriterRoute();
-        mkdirSync(this.rootDir, { recursive: true });
+        sessionReadSdk(sourceContext, 'mkdir', mkdirSync, [this.#rootDir, { recursive: true }]);
     }
     readSnapshots() {
-        if (!existsSync(this.rootDir)) {
+        if (!existsSync(this.#rootDir)) {
             return [];
         }
-        return readdirSync(this.rootDir)
+        return readdirSync(this.#rootDir)
             .filter((entry) => entry.endsWith('.json') && entry !== '.session-aliases.json')
             .map((entry) => {
             const sessionId = entry.slice(0, -'.json'.length);
             try {
-                return this.readSnapshot(sessionId);
+                return this.#readSnapshot(sessionId);
             }
             catch {
                 return null;

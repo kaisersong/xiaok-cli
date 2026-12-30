@@ -1,3 +1,4 @@
+import { createOriginalModelSdkAttemptTransport, finishOriginalModelSdkAttempt } from '../runtime/original-model-sdk-attempt.js';
 import { resolveClonedCapabilityOverrides } from './catalog-identity.js';
 import { systemOneEndpointUrl } from '../providers/system-one-config.js';
 /**
@@ -113,63 +114,74 @@ export class SystemOneAdapter {
         return systemOneEndpointUrl(this.baseUrl);
     }
     async *stream(messages, tools, systemPrompt, options) {
-        const body = buildSystemOneRequest(this.model, messages, tools, systemPrompt);
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-        // 与其它适配器一致：调用方传入已 abort 的信号时必须立刻生效，
-        // 而不是等一个永远不会再触发的 abort 事件。
-        const signal = options?.signal
-            ? AbortSignal.any([controller.signal, options.signal])
-            : controller.signal;
-        let resp;
+        const modelPhysical = createOriginalModelSdkAttemptTransport(options?.signal);
+        let originalFailure;
         try {
-            resp = await fetch(this.endpoint(), {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${this.apiKey}`,
-                    'Content-Type': 'application/json',
-                    ...(this.defaultHeaders ?? {}),
-                },
-                body: JSON.stringify(body),
-                signal,
-            });
-        }
-        catch (error) {
+            const body = buildSystemOneRequest(this.model, messages, tools, systemPrompt);
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+            // 与其它适配器一致：调用方传入已 abort 的信号时必须立刻生效，
+            // 而不是等一个永远不会再触发的 abort 事件。
+            const signal = options?.signal
+                ? AbortSignal.any([controller.signal, options.signal])
+                : controller.signal;
+            let resp;
+            try {
+                resp = await (modelPhysical?.fetch ?? fetch)(this.endpoint(), {
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Bearer ${this.apiKey}`,
+                        'Content-Type': 'application/json',
+                        ...(this.defaultHeaders ?? {}),
+                    },
+                    body: JSON.stringify(body),
+                    signal,
+                });
+            }
+            catch (error) {
+                clearTimeout(timer);
+                // 调用方主动取消时透传原始原因；超时才包装成可读错误。
+                if (options?.signal?.aborted)
+                    throw error;
+                throw new Error(`System One 请求失败: ${error instanceof Error ? error.message : String(error)}`);
+            }
             clearTimeout(timer);
-            // 调用方主动取消时透传原始原因；超时才包装成可读错误。
-            if (options?.signal?.aborted)
-                throw error;
-            throw new Error(`System One 请求失败: ${error instanceof Error ? error.message : String(error)}`);
+            if (!resp.ok) {
+                const detail = await (modelPhysical ? modelPhysical.readText(resp) : resp.text()).catch(() => '');
+                throw new Error(`System One 请求失败 (${resp.status})${detail ? `: ${detail}` : ''}`);
+            }
+            const result = (await (modelPhysical ? modelPhysical.readJSON(resp) : resp.json()));
+            const answers = result.answers ?? {};
+            const lines = [];
+            for (const [name, answer] of Object.entries(answers)) {
+                const line = formatAnswer(name, answer);
+                if (line)
+                    lines.push(line);
+            }
+            if (lines.length > 0) {
+                yield { type: 'text', delta: lines.join('\n') };
+            }
+            const chosen = answers.next?.choice;
+            if (chosen) {
+                yield { type: 'tool_use', id: `so-${Date.now()}`, name: chosen, input: {} };
+            }
+            if (result.usage) {
+                yield {
+                    type: 'usage',
+                    usage: {
+                        inputTokens: result.usage.input_tokens ?? 0,
+                        outputTokens: result.usage.output_tokens ?? 0,
+                    },
+                };
+            }
+            yield { type: 'done' };
         }
-        clearTimeout(timer);
-        if (!resp.ok) {
-            const detail = await resp.text().catch(() => '');
-            throw new Error(`System One 请求失败 (${resp.status})${detail ? `: ${detail}` : ''}`);
+        catch (raw) {
+            originalFailure = { raw };
+            throw raw;
         }
-        const result = (await resp.json());
-        const answers = result.answers ?? {};
-        const lines = [];
-        for (const [name, answer] of Object.entries(answers)) {
-            const line = formatAnswer(name, answer);
-            if (line)
-                lines.push(line);
+        finally {
+            await finishOriginalModelSdkAttempt(modelPhysical, originalFailure);
         }
-        if (lines.length > 0) {
-            yield { type: 'text', delta: lines.join('\n') };
-        }
-        const chosen = answers.next?.choice;
-        if (chosen) {
-            yield { type: 'tool_use', id: `so-${Date.now()}`, name: chosen, input: {} };
-        }
-        if (result.usage) {
-            yield {
-                type: 'usage',
-                usage: {
-                    inputTokens: result.usage.input_tokens ?? 0,
-                    outputTokens: result.usage.output_tokens ?? 0,
-                },
-            };
-        }
-        yield { type: 'done' };
     }
 }

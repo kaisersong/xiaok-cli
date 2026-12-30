@@ -1,3 +1,4 @@
+import { resolveEffectiveModelEntry } from './deepseek-models.js';
 export function resolveConfiguredModelBinding(config, requestedModelId = config.defaultModelId) {
     const modelEntry = config.models[requestedModelId];
     if (!modelEntry) {
@@ -11,7 +12,7 @@ export function resolveConfiguredModelBinding(config, requestedModelId = config.
     return {
         modelId: requestedModelId,
         providerId,
-        modelEntry,
+        modelEntry: resolveEffectiveModelEntry(modelEntry, providerConfig),
         providerConfig,
     };
 }

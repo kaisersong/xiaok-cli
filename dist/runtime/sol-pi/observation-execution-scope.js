@@ -7,18 +7,32 @@ function authorizationFailure(reason) {
     return error;
 }
 const executionOwner = new AsyncLocalStorage();
+const executionOwnerRows = new WeakMap();
+function currentExecutionOwner() {
+    const token = executionOwner.getStore();
+    if (!token)
+        return undefined;
+    const row = executionOwnerRows.get(token);
+    if (!row)
+        throw authorizationFailure('SOL_PI_DISCLOSURE_OWNER_MISMATCH');
+    return row.owner;
+}
 /** Wrap the entire awaited run/iterator consumption, not just iterator creation. */
 export function withObservationExecutionOwner(owner, operation) {
-    const inherited = executionOwner.getStore();
+    const inherited = currentExecutionOwner();
     if (inherited && inherited !== owner && inherited.hasDependencies()
         && (!owner || !isAuthorizedDelegatedObservationHandoff(inherited, owner))) {
         throw authorizationFailure('SOL_PI_PROTECTED_HANDOFF_NOT_READY');
     }
-    return executionOwner.run(owner, operation);
+    // Preserve the same original owner privately. Node 22 Promise metadata
+    // must not expose its callable/resource graph to Source SDK inventory.
+    const token = Object.freeze(Object.create(null));
+    executionOwnerRows.set(token, Object.freeze({ owner }));
+    return executionOwner.run(token, operation);
 }
-export function hasObservationExecutionOwner() { return executionOwner.getStore() !== undefined; }
+export function hasObservationExecutionOwner() { return currentExecutionOwner() !== undefined; }
 export function resolveObservationProviderDisclosure(explicit) {
-    const owner = executionOwner.getStore();
+    const owner = currentExecutionOwner();
     if (!owner)
         return explicit;
     if (explicit !== undefined) {

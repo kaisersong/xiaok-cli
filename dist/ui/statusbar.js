@@ -1,10 +1,10 @@
 import { dim, boldCyan, dimCyan } from "./render.js";
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { homedir } from 'node:os';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { computeCost, getContextTokens } from '../ai/runtime/usage.js';
-const DEFAULT_FIELDS = ["model", "mode", "tokens", "session"];
-const VALID_FIELDS = new Set(DEFAULT_FIELDS);
+import { getInstalledVersion } from '../utils/version-info.js';
+import { DEFAULT_STATUSLINE_FIELDS, loadStatuslineConfiguration, normalizeStatuslineFields } from './statusline-preferences.js';
 const LIVE_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const LIVE_RENDER_DELAY_MS = 600;
 /**
@@ -17,7 +17,8 @@ export class StatusBar {
     mode = "default";
     usage = { inputTokens: 0, outputTokens: 0 };
     contextLimit = 200_000; // Default to 200K, updated based on model
-    fields = DEFAULT_FIELDS;
+    fields = [...DEFAULT_STATUSLINE_FIELDS];
+    legacyFields = false;
     enabled;
     cwd = "";
     branch = "";
@@ -29,7 +30,9 @@ export class StatusBar {
         this.model = model;
         this.sessionId = sessionId;
         this.cwd = cwd;
-        this.fields = loadConfiguredFields(cwd) ?? DEFAULT_FIELDS;
+        const configuration = loadStatuslineConfiguration(cwd);
+        this.fields = configuration.fields;
+        this.legacyFields = configuration.legacy;
         if (mode)
             this.mode = mode;
         if (options?.contextLimit)
@@ -54,7 +57,35 @@ export class StatusBar {
         this.branch = branch;
     }
     setFields(fields) {
-        this.fields = fields;
+        this.fields = normalizeStatuslineFields(fields);
+        this.legacyFields = false;
+    }
+    getFields() { return [...this.fields]; }
+    getEditableFields() {
+        const groups = this.fields.map(field => this.legacyFields && this.contextLimit > 0 && field === 'tokens' && !this.fields.includes('cost')
+            ? ['tokens', 'cost'] : [field]);
+        if (this.legacyFields && !this.fields.includes('branch')) {
+            if (!this.fields.includes('mode'))
+                groups.push(['branch']);
+            else if (this.fields.includes('session')) {
+                let visible = 0;
+                let index = 0;
+                for (; index < groups.length; index++) {
+                    if (this.getStatusText([this.fields[index]], false))
+                        visible++;
+                    if (visible === 2) {
+                        index++;
+                        break;
+                    }
+                }
+                groups.splice(index, 0, ['branch']);
+            }
+        }
+        return normalizeStatuslineFields(groups.flat());
+    }
+    getStatusLineForFields(fields) {
+        const text = this.getStatusText(normalizeStatuslineFields(fields), false);
+        return text ? dim(text) : '';
     }
     beginActivity(label, startedAt = Date.now()) {
         if (!this.activity) {
@@ -129,12 +160,12 @@ export class StatusBar {
         // absolute cursor positioning. Relative stderr clears here can corrupt
         // streamed transcript rows in real tmux sessions.
     }
-    getStatusText() {
+    getStatusText(fields = this.fields, legacyFields = this.legacyFields) {
         const parts = [];
         const normalizedCwd = this.cwd.replace(/[\\/]+$/, '');
         const projectName = normalizedCwd.split(/[\\/]/).filter(Boolean).pop() || 'xiaok';
-        for (const field of this.fields) {
-            if (field === "session" && projectName) {
+        for (const field of fields) {
+            if ((field === "session" || field === 'project') && projectName) {
                 parts.push(projectName);
             }
             if (field === "model" && this.model) {
@@ -146,21 +177,33 @@ export class StatusBar {
             if (field === "tokens" && this.contextLimit > 0) {
                 const total = getContextTokens(this.usage);
                 const pct = Math.round((total / this.contextLimit) * 100);
-                const tokenParts = [`${pct}%`];
+                const cost = legacyFields && !fields.includes('cost') ? computeCost(this.usage, this.model) : 0;
+                parts.push(cost > 0 ? `${pct}% · ${formatCost(cost)}` : `${pct}%`);
+            }
+            if (field === 'cost') {
                 const cost = computeCost(this.usage, this.model);
-                if (cost > 0) {
-                    tokenParts.push(formatCost(cost));
-                }
-                parts.push(tokenParts.join(' · '));
+                if (cost > 0)
+                    parts.push(formatCost(cost));
+            }
+            if (field === 'branch' && this.branch)
+                parts.push(this.branch);
+            if (field === 'session-id' && this.sessionId)
+                parts.push(this.sessionId);
+            if (field === 'version')
+                parts.push(`v${getInstalledVersion()}`);
+            if (field === 'cwd' && this.cwd) {
+                const fromHome = relative(homedir(), this.cwd);
+                const withinHome = !isAbsolute(fromHome) && fromHome !== '..' && !fromHome.startsWith(`..${sep}`);
+                parts.push(withinHome ? join('~', fromHome) : this.cwd);
             }
         }
-        if (!this.fields.includes("mode") && this.branch) {
-            parts.push(this.branch);
+        if (legacyFields && this.branch && !fields.includes('branch')) {
+            if (!fields.includes('mode'))
+                parts.push(this.branch);
+            else if (fields.includes('session'))
+                parts.splice(Math.min(parts.length, 2), 0, this.branch);
         }
-        else if (this.fields.includes("mode") && this.fields.includes("session") && this.branch) {
-            parts.splice(Math.min(parts.length, 2), 0, this.branch);
-        }
-        return parts.join(' · ');
+        return stripVTControlCharacters(parts.join(' · ')).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
     }
     /** Print the status bar as simple text (no ANSI positioning). */
     render() {
@@ -206,30 +249,4 @@ function inferContextLimitFromModel(modelName) {
         return 128_000; // GPT-4 family has 128K context
     }
     return 200_000; // Default fallback
-}
-function loadConfiguredFields(cwd) {
-    const configDir = process.env.XIAOK_CONFIG_DIR ?? join(homedir(), '.xiaok');
-    const settingsPaths = [
-        join(configDir, 'settings.json'),
-        join(cwd, '.xiaok', 'settings.json'),
-    ];
-    let configured;
-    for (const path of settingsPaths) {
-        if (!existsSync(path)) {
-            continue;
-        }
-        try {
-            const parsed = JSON.parse(readFileSync(path, 'utf8'));
-            const fields = parsed.ui?.statusBar?.fields;
-            if (!Array.isArray(fields)) {
-                continue;
-            }
-            const validFields = fields.filter((field) => VALID_FIELDS.has(field));
-            if (validFields.length > 0) {
-                configured = validFields;
-            }
-        }
-        catch { }
-    }
-    return configured;
 }

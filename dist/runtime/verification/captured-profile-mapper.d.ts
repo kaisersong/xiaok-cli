@@ -1,5 +1,5 @@
 import { type CapturedProfileRelation, type CapturedProfileGap } from './captured-profile-relations.js';
-type Family = 'file' | 'session' | 'goal' | 'codex' | 'loop' | 'groups' | 'artifact' | 'kswarm' | 'writer-lock';
+type Family = 'file' | 'session' | 'goal' | 'codex' | 'loop' | 'groups' | 'artifact' | 'kswarm' | 'writer-lock' | 'timed' | 'budget' | 'broker';
 type Summary = Readonly<{
     sourceId: string;
     snapshotHash: string;

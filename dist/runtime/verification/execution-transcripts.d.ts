@@ -1,5 +1,5 @@
 import type { CapacityWriteContext, PreparedCapacityCommandFacts } from './capacity-command.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type createVerificationBlobBudget, type BlobReservationProposal } from './blob-budget.js';
 import { type createDockerRunner } from '../isolated-execution/docker-runner.js';
 import type { QuiescenceExpectation, PhysicalQuiescenceReceipt, QuiescenceAuthority } from '../isolated-execution/physical-quiescence.js';

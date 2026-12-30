@@ -1,5 +1,5 @@
+import BuiltinDatabase from '../../utils/builtin-sqlite.js';
 import { assertVerificationDatabaseBudget, runVerificationTransaction } from './storage-budget.js';
-import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { mkdirSync, lstatSync, existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,7 +25,7 @@ export class VerificationReceiverStore {
         }
         if (existsSync(path + '-wal') || existsSync(path + '-shm'))
             throw Error('receiver_unexpected_wal');
-        const NativeDatabase = createRequire(import.meta.url)('better-sqlite3');
+        const NativeDatabase = BuiltinDatabase;
         const db = new NativeDatabase(path, { timeout: 0 });
         try {
             db.pragma('journal_mode = DELETE');

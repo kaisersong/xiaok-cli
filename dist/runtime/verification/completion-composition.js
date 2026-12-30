@@ -1,3 +1,5 @@
+import { createMainRootFamilyEnrollmentAuthority } from './main-root-family-enrollment-authority.js';
+import { MAIN_ROOT_FAMILY_METHODS } from './main-root-family-enrollment-data.js';
 import { captureKSwarmEnrollmentData } from './kswarm-enrollment-data.js';
 import { createSourceDeletionReferenceGuard } from './source-deletion-reference-guard.js';
 import { createPublicKey } from 'node:crypto';
@@ -7,6 +9,8 @@ import { createIndependentVerifierRecipes } from './independent-recipes.js';
 import { createVerifiedPublicationPayloads } from './verified-publication-payload.js';
 import { canonicalVerificationJson } from './protocol.js';
 import { COMPLETION_METHODS } from './completion-transport.js';
+const retainedFailedCompositions = new Set();
+const NativePromise = Promise;
 const compositions = new WeakMap();
 export function assertVerificationCompletionCompositionDatabase(value, database) { const known = compositions.get(value); if (!known || known.database !== database)
     throw Error('publication_completion_binding'); known.assertCurrent(); }
@@ -56,18 +60,56 @@ export function createVerificationCompletionComposition(input) {
     const completion = createCompletionBoundary({ root, database, authority: { ...original, clock, quiescence, assertQualified: current, assertVerifiedPayload(tuple) { current(); if (!payloads)
                 throw Error('completion_payload_uninitialized'); payloads.assertTuple(tuple); } } });
     let enrollment;
+    let mainRootFamily;
     try {
         payloads = createVerifiedPublicationPayloads({ database, recipes: rawRecipes, inspectOwner: completion.authority.service.inspectOwner, assertPublicationTuplesCurrent: completion.authority.host.assertPublicationTuplesCurrent, getCurrentDependencies: completion.authority.service.getCurrentDependencies, assertCurrent: current, proofAuthority: { publicKey: createPublicKey(original.privateKey), issuerId: original.issuerId, keyId: original.keyId, serviceEpoch: original.serviceEpoch, verifierHash: original.verifierHash } });
         enrollment = createOwnerEnrollmentAuthority({ database, authorityId, completion, clock() { current(); const value = clock(); lifetime.signal.throwIfAborted(); return value; }, resolvePrincipal, approve, profilePublication, kswarmCapability: enrollmentPorts.kswarmCapability });
+        mainRootFamily = enrollmentPorts.mainRootFamily ? createMainRootFamilyEnrollmentAuthority({ database, authorityId, ports: enrollmentPorts.mainRootFamily, clock, resolvePrincipal }) : undefined;
     }
     catch (error) {
-        lifetime.abort();
-        completion.close();
+        // These are the original synchronous component destructors. Preserve the
+        // construction failure, including undefined, and attempt each born sibling.
+        const cleanupErrors = [];
+        try {
+            lifetime.abort();
+        }
+        catch (cleanup) {
+            cleanupErrors.push(cleanup);
+        }
+        try {
+            enrollment?.close();
+        }
+        catch (cleanup) {
+            cleanupErrors.push(cleanup);
+        }
+        try {
+            completion.close();
+        }
+        catch (cleanup) {
+            cleanupErrors.push(cleanup);
+        }
+        if (cleanupErrors.length)
+            retainedFailedCompositions.add({ database, completion, enrollment, mainRootFamily, error, cleanupErrors });
         throw error;
     }
     function shape(raw, keys) { const value = JSON.parse(canonicalVerificationJson(raw)); if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).sort().join(',') !== [...keys].sort().join(','))
         throw Error('completion_composition_shape'); return value; }
     const publicPort = Object.freeze({ invoke(method, raw, peer, signal) {
+            if (MAIN_ROOT_FAMILY_METHODS.includes(method)) {
+                lifetime.signal.throwIfAborted();
+                signal?.throwIfAborted();
+                if (!mainRootFamily)
+                    throw Error('main_root_enrollment_unavailable');
+                if (method === 'completion.prepare-main-root-family')
+                    return mainRootFamily.prepare(raw, peer);
+                if (method === 'completion.authorize-main-root-family')
+                    return mainRootFamily.authorize(raw, peer, signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal);
+                if (method === 'completion.read-main-root-family')
+                    return mainRootFamily.read(raw, peer);
+                if (method === 'completion.recover-main-root-family')
+                    return mainRootFamily.recover(raw, peer);
+                return mainRootFamily.cancel(raw, peer);
+            }
             if (['completion.prepare-owner', 'completion.prepare-owner-request', 'completion.lookup-owner-request', 'completion.recover-owner-request'].includes(method))
                 raw = captureKSwarmEnrollmentData(raw, true);
             current();
@@ -134,13 +176,66 @@ export function createVerificationCompletionComposition(input) {
         completionScopes: guarded(completion.host), enrollment: guarded(enrollment, false), recipes: guarded(rawRecipes), payloads: guarded(payloads),
     });
     databases.set(privateHost, { database, verifierHash: original.verifierHash, assertCurrent: current });
-    const result = Object.freeze({ public: publicPort, privateHost, close() { if (lifetime.signal.aborted)
-            return; lifetime.abort(); try {
-            enrollment.close();
-        }
-        finally {
-            completion.close();
-        } } });
+    let closing;
+    const result = Object.freeze({ public: publicPort, privateHost, close() {
+            if (lifetime.signal.aborted)
+                return closing;
+            if (!mainRootFamily) {
+                lifetime.abort();
+                try {
+                    enrollment.close();
+                }
+                finally {
+                    completion.close();
+                }
+                return;
+            }
+            // Publish the same close promise before entering any destructor. Reentrant
+            // close cannot acknowledge an empty prefix while an old sibling is draining.
+            let resolve, reject;
+            closing = new NativePromise((yes, no) => { resolve = yes; reject = no; });
+            const family = mainRootFamily;
+            void (async () => {
+                let first;
+                const secondary = [];
+                const record = (error) => { if (first)
+                    secondary.push(error);
+                else
+                    first = { error }; };
+                try {
+                    lifetime.abort();
+                }
+                catch (error) {
+                    record(error);
+                }
+                try {
+                    enrollment.close();
+                }
+                catch (error) {
+                    record(error);
+                }
+                try {
+                    await family.close();
+                }
+                catch (error) {
+                    record(error);
+                }
+                // A boundary constructed with this explicit database never owns/closes the
+                // database. Revoke its grants even on a sibling failure; the rejected close
+                // keeps the original installed lifetime from releasing its database/lock.
+                try {
+                    completion.close();
+                }
+                catch (error) {
+                    record(error);
+                }
+                if (first) {
+                    retainedFailedCompositions.add({ database, completion, enrollment, mainRootFamily: family, first, secondary });
+                    throw first.error;
+                }
+            })().then(resolve, reject);
+            return closing;
+        } });
     compositions.set(result, { database, assertCurrent: current });
     return result;
 }
