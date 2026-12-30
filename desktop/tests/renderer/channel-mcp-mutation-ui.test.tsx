@@ -26,19 +26,16 @@ function deleteButton(kind:'channels'|'mcp'){
  const name=screen.getByText(kind==='channels'?'Owned channel':'Owned MCP');const card=name.closest('.flex.items-center.justify-between');expect(card).not.toBeNull();
  const buttons=within(card as HTMLElement).getAllByRole('button');return buttons[buttons.length-1]!;
 }
-it.each(['channels','mcp']as const)('%s canceled delete does not cross the real bridge and keeps last-good facts',async kind=>{
+// 简化 Phase 1：消息通道设置页（ChannelsPane）已裁撤，仅保留 MCP 用例。
+it.each(['mcp']as const)('%s canceled delete does not cross the real bridge and keeps last-good facts',async kind=>{
  const confirm=vi.spyOn(window,'confirm').mockReturnValue(false);await mount(kind);fireEvent.click(deleteButton(kind));
  expect(confirm).toHaveBeenCalledTimes(1);expect(kind==='channels'?endpoint.deleteChannel:endpoint.deleteMCPInstall).not.toHaveBeenCalled();expect(screen.getByText(kind==='channels'?'Owned channel':'Owned MCP')).toBeInTheDocument();
 });
-it.each(['channels','mcp']as const)('%s confirmed delete routes original id and only refreshes after ACK',async kind=>{
+it.each(['mcp']as const)('%s confirmed delete routes original id and only refreshes after ACK',async kind=>{
  vi.spyOn(window,'confirm').mockReturnValue(true);const remove=kind==='channels'?endpoint.deleteChannel:endpoint.deleteMCPInstall;remove.mockResolvedValue(undefined);await mount(kind);fireEvent.click(deleteButton(kind));
  await waitFor(()=>expect(remove).toHaveBeenCalledExactlyOnceWith('owned'));await waitFor(()=>expect(kind==='channels'?endpoint.listChannels:endpoint.listMCPInstalls).toHaveBeenCalledTimes(2));
 });
-it.each(['channels','mcp']as const)('%s rejected delete preserves last-good and shows localized failure without secret echo',async kind=>{
+it.each(['mcp']as const)('%s rejected delete preserves last-good and shows localized failure without secret echo',async kind=>{
  vi.spyOn(window,'confirm').mockReturnValue(true);const alert=vi.spyOn(window,'alert').mockImplementation(()=>{}),remove=kind==='channels'?endpoint.deleteChannel:endpoint.deleteMCPInstall;remove.mockRejectedValue(Error('OWNED_PRIVATE_SECRET'));await mount(kind);fireEvent.click(deleteButton(kind));
  await waitFor(()=>expect(alert).toHaveBeenCalledExactlyOnceWith(kind==='channels'?'通道操作失败，请重试':'MCP 配置操作失败，请重试'));expect(screen.getByText(kind==='channels'?'Owned channel':'Owned MCP')).toBeInTheDocument();expect(kind==='channels'?endpoint.listChannels:endpoint.listMCPInstalls).toHaveBeenCalledTimes(1);
-});
-it('test rejection crosses the actual bridge, stays independent of readonly retry, and never echoes secrets',async()=>{
- endpoint.testChannel.mockRejectedValue(Error('OWNED_PRIVATE_SECRET'));await mount('channels');fireEvent.click(screen.getByRole('button',{name:'测试'}));expect(await screen.findByText('连接失败')).toBeInTheDocument();expect(screen.queryByText('OWNED_PRIVATE_SECRET')).toBeNull();
- fireEvent.click(screen.getByRole('button',{name:'刷新状态',exact:true}));await waitFor(()=>expect(endpoint.listChannels).toHaveBeenCalledTimes(2));expect(screen.getByText('连接失败')).toBeInTheDocument();expect(endpoint.testChannel).toHaveBeenCalledExactlyOnceWith('owned');
 });
