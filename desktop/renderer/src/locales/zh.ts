@@ -2171,7 +2171,7 @@ export const zh: LocaleStrings = {
       cancelling: "正在停止本次登录或检查…",
       stopPending: "尚未确认 CLI 已停止，请重试取消。",
       cancelled: "已取消本次登录等待",
-      unavailable: "云之家 CLI 不可用，请重新安装完整的 xiaok 安装包。",
+      unavailable: "云之家 CLI 不可用，请先在本机安装 yzj-cli。",
       transportFailed: "暂时无法读取登录状态，请重试",
     },
     networkTools: "网络工具",

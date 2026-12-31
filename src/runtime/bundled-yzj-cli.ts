@@ -1,7 +1,7 @@
 import {resolveNodeChildRuntime,nodeChildArgs} from './node-child-runtime.js';
-import { constants, copyFileSync, chmodSync, lstatSync, linkSync, mkdirSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, chmodSync, lstatSync, statSync, linkSync, mkdirSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getConfigDir } from '../utils/config.js';
@@ -11,11 +11,28 @@ interface YzjCliOptions {
   packageRoot?: string;
   platform?: NodeJS.Platform;
   arch?: string;
+  pathEnv?: NodeJS.ProcessEnv;
 }
 
 export interface BundledYzjCli {
   binaryPath: string;
   binDir: string;
+}
+
+function resolvePackageRoot(packageRoot?: string): string | undefined {
+  if (packageRoot) return packageRoot;
+  try {
+    return dirname(createRequire(import.meta.url).resolve('@yunzhijia/cli/package.json'));
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveInstaller(packageRoot?: string): string | undefined {
+  const root = resolvePackageRoot(packageRoot);
+  if (!root) return undefined;
+  const installer = join(root, 'scripts', 'install.js');
+  return existsSync(installer) ? installer : undefined;
 }
 
 export function getYzjCliLaunchArgs(cli: BundledYzjCli, packageRoot?: string): string[] {
@@ -27,8 +44,9 @@ export function getYzjCliLaunchArgs(cli: BundledYzjCli, packageRoot?: string): s
   ];
   const runner = candidates.find(candidate => existsSync(candidate));
   if (!runner) throw new Error('云之家 CLI runner 缺失，请重新安装 xiaok');
-  const root = packageRoot ?? dirname(createRequire(import.meta.url).resolve('@yunzhijia/cli/package.json'));
-  return [runner, cli.binaryPath, join(root, 'scripts', 'install.js')];
+  const installer = resolveInstaller(packageRoot);
+  if (!installer) throw new Error('云之家 CLI installer 缺失');
+  return [runner, cli.binaryPath, installer];
 }
 
 function prepareLauncher(cli: BundledYzjCli, packageRoot?: string): string {
@@ -72,21 +90,31 @@ function regularFile(path: string): boolean {
   }
 }
 
-/** Seed once. The native CLI updates this user copy, never the signed app or npm package. */
-export function ensureBundledYzjCli(options: YzjCliOptions = {}): BundledYzjCli {
-  const platform = options.platform ?? process.platform;
-  const binDir = resolve(options.configDir ?? getConfigDir(), 'tools', 'yzj-cli', `${platform}-${options.arch ?? process.arch}`);
-  const binaryPath = join(binDir, platform === 'win32' ? 'yzj-cli.exe' : 'yzj-cli');
-  if (regularFile(binaryPath)) return { binaryPath, binDir };
+function usablePathFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
 
-  // On Windows a self-update can leave only .old after an interrupted rename.
-  // Retain that recovery source, and never replace an existing user binary.
-  const old = binaryPath + '.old';
-  const recover = platform === 'win32' && regularFile(old);
-  const packageRoot = recover ? '' : options.packageRoot
-    ?? dirname(createRequire(import.meta.url).resolve('@yunzhijia/cli/package.json'));
-  const source = recover ? old : join(packageRoot, 'bin', platform === 'win32' ? 'yzj-cli.exe' : 'yzj-cli');
-  if (!regularFile(source)) throw new Error('云之家 CLI 二进制缺失，请运行 npm rebuild @yunzhijia/cli；Desktop 请重新安装完整安装包。');
+function findPathBinary(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, managedBinDir: string): string | undefined {
+  const names = platform === 'win32' ? ['yzj-cli.exe'] : ['yzj-cli'];
+  const key = platform === 'win32' ? Object.keys(env).find(entry => entry.toLowerCase() === 'path') ?? 'PATH' : 'PATH';
+  const value = env[key];
+  if (!value) return undefined;
+  const normalize = (entry: string) => platform === 'win32' ? entry.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : entry;
+  for (const directory of value.split(platform === 'win32' ? ';' : delimiter)) {
+    if (!directory || normalize(directory) === normalize(managedBinDir)) continue;
+    for (const name of names) {
+      const candidate = join(directory, name);
+      if (usablePathFile(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+function seedBinary(source: string, binaryPath: string, binDir: string, platform: NodeJS.Platform): BundledYzjCli {
   mkdirSync(binDir, { recursive: true, mode: 0o700 });
   const staged = join(binDir, `.seed-${randomUUID()}`);
   try {
@@ -105,26 +133,52 @@ export function ensureBundledYzjCli(options: YzjCliOptions = {}): BundledYzjCli 
   return { binaryPath, binDir };
 }
 
+/** Seed once from an optional package binary or a user-installed PATH copy. */
+export function ensureBundledYzjCli(options: YzjCliOptions = {}): BundledYzjCli {
+  const platform = options.platform ?? process.platform;
+  const binDir = resolve(options.configDir ?? getConfigDir(), 'tools', 'yzj-cli', `${platform}-${options.arch ?? process.arch}`);
+  const binaryPath = join(binDir, platform === 'win32' ? 'yzj-cli.exe' : 'yzj-cli');
+  if (regularFile(binaryPath)) return { binaryPath, binDir };
+
+  // On Windows a self-update can leave only .old after an interrupted rename.
+  // Retain that recovery source, and never replace an existing user binary.
+  const old = binaryPath + '.old';
+  if (platform === 'win32' && regularFile(old)) return seedBinary(old, binaryPath, binDir, platform);
+
+  const packageRoot = resolvePackageRoot(options.packageRoot);
+  const packaged = packageRoot ? join(packageRoot, 'bin', platform === 'win32' ? 'yzj-cli.exe' : 'yzj-cli') : undefined;
+  if (packaged && regularFile(packaged)) return seedBinary(packaged, binaryPath, binDir, platform);
+
+  const pathBinary = findPathBinary(platform, options.pathEnv ?? process.env, binDir);
+  if (pathBinary) return seedBinary(pathBinary, binaryPath, binDir, platform);
+
+  throw new Error('云之家 CLI 未安装。请在本机安装 yzj-cli 后重试。');
+}
+
 /** Process-local PATH only: no shell startup files, registry, credentials or permissions. */
 export function configureBundledYzjCli(options: YzjCliOptions & {
   env?: NodeJS.ProcessEnv;
   warn?: (message: string) => void;
 } = {}): BundledYzjCli | null {
   try {
-    const seeded = ensureBundledYzjCli(options);
-    const cli = { ...seeded, binDir: prepareLauncher(seeded, options.packageRoot) };
+    const seeded = ensureBundledYzjCli({ ...options, pathEnv: options.pathEnv ?? options.env ?? process.env });
+    let cli = seeded;
+    try {
+      cli = { ...seeded, binDir: prepareLauncher(seeded, options.packageRoot) };
+    } catch {
+      // Optional local installs can run without the managed runner/installer.
+    }
     const env = options.env ?? process.env;
     const windows = (options.platform ?? process.platform) === 'win32';
     const key = windows ? Object.keys(env).find(key => key.toLowerCase() === 'path') ?? 'PATH' : 'PATH';
-    const delimiter = windows ? ';' : ':';
+    const delimiterChar = windows ? ';' : ':';
     const normalize = (value: string) => windows ? value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : value;
     const previous = env[key];
-    const entries = previous === undefined ? [] : previous.split(delimiter);
-    env[key] = [cli.binDir, ...entries.filter(entry => normalize(entry) !== normalize(cli.binDir))].join(delimiter);
+    const entries = previous === undefined ? [] : previous.split(delimiterChar);
+    env[key] = [cli.binDir, ...entries.filter(entry => normalize(entry) !== normalize(cli.binDir))].join(delimiterChar);
     if (windows) for (const other of Object.keys(env)) if (other !== key && other.toLowerCase() === 'path') delete env[other];
     return cli;
-  } catch (error) {
-    (options.warn ?? console.warn)(`[xiaok] 云之家 CLI 不可用：${error instanceof Error ? error.message : String(error)}。可运行 npm rebuild @yunzhijia/cli 修复。`);
+  } catch {
     return null;
   }
 }

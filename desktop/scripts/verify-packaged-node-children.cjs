@@ -42,9 +42,13 @@ function verify({resources,projectDir,platform,arch}){
   if(response.ok!==true||response.engine!=='anydoc'||!response.markdown?.includes('fuse-runtime'))throw Error('packaged_office_node_child_failed: '+JSON.stringify(response));
   const cliRoot=path.join(resources,'node-child/app/node_modules/@yunzhijia/cli');
   const binary=path.join(cliRoot,'bin',platform==='win32'?'yzj-cli.exe':'yzj-cli');
-  const version=JSON.parse(fs.readFileSync(path.join(cliRoot,'package.json'),'utf8')).version;
-  const actual=run([runner,binary,locate(childEntrypoints.yzjInstaller),'--version'],{env}).trim();
-  if(actual!==`yzj-cli ${version}`)throw Error('packaged_yzj_node_child_failed');
+  if(!fs.existsSync(binary)){
+    console.log('packaged_yzj_node_child_skipped');
+  }else{
+    const version=JSON.parse(fs.readFileSync(path.join(cliRoot,'package.json'),'utf8')).version;
+    const actual=run([runner,binary,locate(childEntrypoints.yzjInstaller),'--version'],{env}).trim();
+    if(actual!==`yzj-cli ${version}`)throw Error('packaged_yzj_node_child_failed');
+  }
   verified=true;
  }finally{if(verified)fs.rmSync(root,{recursive:true,maxRetries:3});else console.error('Retained failed packaged Node child gate:',root);}
  return {runtimeVerified:true,entries:entries.length,ownerImported:true,keyringLoaded:true,globSearched:true,officeConverted:true,yzjRunner:true};

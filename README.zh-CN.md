@@ -153,7 +153,7 @@ npm 包名是 `xiaokcode`，命令是 `xiaok`。使用 `xiaok update` 更新。
 
 #### 内置云之家 CLI
 
-CLI 和 Desktop 默认包含官方 `@yunzhijia/cli`，无需另外全局安装。聊天中可直接请求查询云之家消息、日程、通讯录等；内置技能会读取当前 CLI 的操作指南，操作仍遵守现有权限审批。
+CLI 仍可通过官方 `@yunzhijia/cli` 使用云之家能力。Desktop v2.0.0 安装包不再预打包 `yzj-cli` 二进制，需要时请在本机安装。聊天中可直接请求查询云之家消息、日程、通讯录等；内置技能会读取当前 CLI 的操作指南，操作仍遵守现有权限审批。
 
 ```bash
 xiaok yzj-cli --version
@@ -173,7 +173,7 @@ Desktop 可在「设置 → 连接器 → 云之家」点击「浏览器扫码�
 
 首次启动将可执行文件复制到 `~/.xiaok/tools/yzj-cli/<平台>-<架构>/`（遵循 `XIAOK_CONFIG_DIR`），并仅加入 xiaok 进程及其子进程的 PATH，因此助手可直接执行 `yzj-cli`。`update` 更新该用户副本，重启或升级 xiaok 会保留它；后续 CLI 更新仍使用 `xiaok yzj-cli update`。应用安装目录保持只读。
 
-官方 npm 安装脚本从云之家 CDN 下载二进制并校验随包校验值，也会安装其官方 agent skills。若脚本被禁用或下载失败，xiaok 仍可启动，但需在允许脚本后运行 `npm rebuild @yunzhijia/cli`（全局安装用 `npm rebuild -g @yunzhijia/cli`）。Desktop 安装包必须在打包前准备好二进制，运行时不会下载；损坏或缺失时重新安装完整安装包。
+官方 npm 安装脚本从云之家 CDN 下载二进制并校验随包校验值，也会安装其官方 agent skills。若脚本被禁用或下载失败，xiaok 仍可启动，普通命令不会打印缺失告警；需要云之家能力时，在允许脚本后运行 `npm rebuild @yunzhijia/cli`（全局安装用 `npm rebuild -g @yunzhijia/cli`），或把本机已安装的 `yzj-cli` 放到 PATH。Desktop 安装包不再在构建期下载或预打包该二进制，运行时也不会在启动时下载。
 
 #### Linux sudo / node-pty 排障
 

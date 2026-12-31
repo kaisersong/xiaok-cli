@@ -25,9 +25,9 @@ function binaryTarget(file) {
 }
 
 function verifyPackagedYzjCli({ packageRoot, platform, arch, run = spawnSync }) {
-  if (!existsSync(join(packageRoot, 'scripts', 'install.js'))) throw new Error('missing packaged yzj-cli installer');
   const binaryPath = join(packageRoot, 'bin', platform === 'win32' ? 'yzj-cli.exe' : 'yzj-cli');
-  if (!existsSync(binaryPath)) throw new Error(`missing packaged yzj-cli binary: ${binaryPath}; run npm rebuild @yunzhijia/cli before packaging`);
+  if (!existsSync(binaryPath)) return { optional: true, present: false, target: `${platform}-${arch}`, version: null, runtimeVerified: false };
+  if (!existsSync(join(packageRoot, 'scripts', 'install.js'))) throw new Error('missing packaged yzj-cli installer');
   const target = `${platform}-${arch}`;
   if (binaryTarget(binaryPath) !== target) throw new Error(`packaged yzj-cli target mismatch: expected ${target}`);
   const { version } = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'));
@@ -38,7 +38,7 @@ function verifyPackagedYzjCli({ packageRoot, platform, arch, run = spawnSync }) 
       throw new Error(`packaged yzj-cli version verification failed: ${result.error?.message ?? result.stderr ?? result.stdout ?? result.status}`);
     }
   }
-  return { target, version, runtimeVerified };
+  return { optional: true, present: true, target, version, runtimeVerified };
 }
 
 module.exports = async function afterPack(context) {

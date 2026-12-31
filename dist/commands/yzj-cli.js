@@ -5,7 +5,16 @@ export async function runYzjCli(args) {
     const cli = ensureBundledYzjCli();
     return new Promise((resolve, reject) => {
         const runtime = resolveNodeChildRuntime();
-        const child = spawn(runtime.command, nodeChildArgs(runtime, [...getYzjCliLaunchArgs(cli), ...args]), {
+        let command = runtime.command;
+        let commandArgs;
+        try {
+            commandArgs = nodeChildArgs(runtime, [...getYzjCliLaunchArgs(cli), ...args]);
+        }
+        catch {
+            command = cli.binaryPath;
+            commandArgs = args;
+        }
+        const child = spawn(command, commandArgs, {
             shell: false, stdio: 'inherit', env: runtime.env,
         });
         const onInterrupt = () => { child.kill('SIGINT'); };

@@ -273,13 +273,6 @@ jobs:
         working-directory: desktop
         run: node node_modules/electron/install.js
 
-      - name: Prepare locked bundled Yunzhijia binary before packaging
-        working-directory: desktop
-        run: node scripts/prepare-packaged-yzj-cli.cjs
-
-      - name: Verify prepared bundled CLI lifecycle
-        run: node --test tests/scripts/prepare-packaged-yzj-cli.test.mjs
-
       - name: Build nodejieba native binding for packaged segmentation (#150 M6)
         # npm ci --ignore-scripts skips nodejieba's node-pre-gyp install, so the
         # packaged app would ship without build/Release/nodejieba.node and the
