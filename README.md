@@ -154,7 +154,7 @@ The package is `xiaokcode`; the command is `xiaok`. Update with `xiaok update`.
 
 #### Built-in Yunzhijia CLI
 
-CLI and Desktop include the official `@yunzhijia/cli`. Ask xiaok to work with Yunzhijia messages, calendars, contacts, and documents; its built-in skill reads the CLI's current embedded guide. Existing shell permissions still apply.
+The CLI can still use the official `@yunzhijia/cli`. Xiaok Desktop v2.0.0 no longer pre-packages the `yzj-cli` binary; install it locally when you need Yunzhijia messages, calendars, contacts, and documents. The built-in skill reads the CLI's current embedded guide. Existing shell permissions still apply.
 
 ```bash
 xiaok yzj-cli --version
@@ -174,7 +174,7 @@ The managed update command uses xiaok's Node/Electron runtime and the official i
 
 On first startup, xiaok copies the executable to `~/.xiaok/tools/yzj-cli/<platform>-<arch>/` (respecting `XIAOK_CONFIG_DIR`) and adds it to the current process PATH so agent shell commands can use `yzj-cli`. Updates modify this user copy and survive restarts and xiaok upgrades. Continue updating the CLI explicitly with `xiaok yzj-cli update`; the application installation stays read-only.
 
-The official npm install hook downloads the binary from Yunzhijia's CDN, verifies the accompanying checksum when supplied, and installs its official agent skills. If install scripts are disabled or downloading fails, xiaok still starts. Allow the script and run `npm rebuild @yunzhijia/cli` (`npm rebuild -g @yunzhijia/cli` for global installs). Desktop packaging requires the native binary; the installed app never downloads it at startup. Reinstall the full Desktop package if its binary is missing or damaged.
+The official npm install hook downloads the binary from Yunzhijia's CDN, verifies the accompanying checksum when supplied, and installs its official agent skills. If install scripts are disabled or downloading fails, xiaok still starts and ordinary commands stay silent. Allow the script and run `npm rebuild @yunzhijia/cli` (`npm rebuild -g @yunzhijia/cli` for global installs), or put a local `yzj-cli` on PATH. Desktop packaging no longer downloads or pre-packages this binary, and the installed app never downloads it at startup.
 
 #### Linux sudo / node-pty troubleshooting
 

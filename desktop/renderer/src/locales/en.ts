@@ -2184,7 +2184,7 @@ export const en: LocaleStrings = {
       cancelling: "Stopping this sign-in or verification…",
       stopPending: "CLI termination is unconfirmed. Try cancelling again.",
       cancelled: "Sign-in waiting cancelled",
-      unavailable: "Yunzhijia CLI is unavailable. Reinstall the complete xiaok package.",
+      unavailable: "Yunzhijia CLI is unavailable. Install yzj-cli on this machine first.",
       transportFailed: "Unable to read sign-in status. Try again",
     },
     networkTools: "Network Tools",

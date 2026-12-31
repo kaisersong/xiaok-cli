@@ -48,7 +48,19 @@ describe('bundled Yunzhijia CLI', () => {
   it('reports missing binaries without changing PATH or preventing startup', () => {
     const f = fixture(); rmSync(f.source); const env = { PATH: '/existing' }; const warn = vi.fn();
     expect(configureBundledYzjCli({ ...f, env, warn })).toBeNull();
-    expect(env.PATH).toBe('/existing'); expect(warn).toHaveBeenCalledWith(expect.stringContaining('npm rebuild @yunzhijia/cli'));
+    expect(env.PATH).toBe('/existing'); expect(warn).not.toHaveBeenCalled();
+  });
+  it('seeds a user-installed PATH binary into the managed copy without requiring the npm package binary', () => {
+    const f = fixture(); rmSync(f.source);
+    const pathDir = join(f.root, 'user-bin'); mkdirSync(pathDir);
+    const pathBinary = join(pathDir, f.platform === 'win32' ? 'yzj-cli.exe' : 'yzj-cli');
+    writeFileSync(pathBinary, 'path-installed-v1');
+    const env = { PATH: pathDir }; const warn = vi.fn();
+    const configured = configureBundledYzjCli({ ...f, env, warn, pathEnv: env });
+    expect(configured).not.toBeNull();
+    expect(readFileSync(configured!.binaryPath, 'utf8')).toBe('path-installed-v1');
+    expect(warn).not.toHaveBeenCalled();
+    expect(env.PATH.startsWith(configured!.binDir)).toBe(true);
   });
   it('fails safely for an unwritable/invalid profile without leaving a partial executable', () => {
     const f = fixture(); writeFileSync(f.configDir, 'not a directory');

@@ -72,11 +72,6 @@ jobs:
       - name: Desktop dependencies
         shell: bash
         run: cd desktop && bash ../.github/scripts/retry.sh npm ci
-      - name: Prepare Yunzhijia
-        working-directory: desktop
-        run: node scripts/prepare-packaged-yzj-cli.cjs
-      - name: CLI lifecycle
-        run: node --test tests/scripts/prepare-packaged-yzj-cli.test.mjs
       - name: Broker runtime
         run: cd desktop && node scripts/prepare-broker-runtime.mjs
       - name: Test packaged runtime dependency gate
@@ -293,11 +288,6 @@ jobs:
       - name: Desktop dependencies
         shell: bash
         run: cd desktop && bash ../.github/scripts/retry.sh npm ci
-      - name: Prepare Yunzhijia
-        working-directory: desktop
-        run: node scripts/prepare-packaged-yzj-cli.cjs
-      - name: CLI lifecycle
-        run: node --test tests/scripts/prepare-packaged-yzj-cli.test.mjs
       - name: Broker runtime
         run: cd desktop && node scripts/prepare-broker-runtime.mjs
       - name: Test packaged runtime dependency gate
