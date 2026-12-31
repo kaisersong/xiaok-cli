@@ -471,7 +471,16 @@ export class ToolRegistry {
   private selectDiscoveries(discoveries:ToolDiscovery[],query:string):ToolDiscovery[]{
     const entries=discoveries.map(discovery=>({...buildToolSearchEntry(discovery.coreDefinition),discovery}));
     if(query.startsWith('select:'))return selectToolSearchCandidates(entries,query.slice(7).split(',').map(name=>name.trim()).filter(Boolean)).map(entry=>entry.discovery);
-    const normalized=query.trim().toLowerCase();return dedupeToolSearchCandidates(entries.filter(({definition})=>!normalized||definition.name.toLowerCase().includes(normalized)||definition.description.toLowerCase().includes(normalized))).map(entry=>entry.discovery);
+    const normalized = query.trim().toLowerCase();
+    let matches = entries.filter(({definition}) => !normalized || definition.name.toLowerCase().includes(normalized)
+      || definition.description.toLowerCase().includes(normalized));
+    if (!matches.length) {
+      // Multi-name discovery is exact, not a bag-of-words match on descriptions.
+      const tokens = normalized.split(/[\s,，]+/u).filter(word => word.includes('_'));
+      if (tokens.length) matches = selectToolSearchCandidates(entries, tokens)
+        .filter(entry => entry.canonicalId.startsWith('mcp__'));
+    }
+    return dedupeToolSearchCandidates(matches).map(entry => entry.discovery);
   }
   searchDeferredToolDiscoveries(query:string):ToolDiscovery[]{return this.selectDiscoveries(this.deferredDiscoveries(),query);}
   searchDeferredTools(query:string):ToolDefinition[]{return this.searchDeferredToolDiscoveries(query).map(entry=>entry.coreDefinition);}

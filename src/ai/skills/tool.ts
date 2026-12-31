@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { readFileSync, realpathSync, statSync } from 'fs';
 import { resolve as resolvePath, sep as pathSep } from 'path';
 import type { Tool } from '../../types.js';
@@ -60,6 +61,21 @@ function buildLitePlan(plan: SkillExecutionPlan, skills: SkillMeta[]): SkillExec
       };
     }),
   };
+}
+
+// The model receives only manifest counts. Always track the catalog's complete
+// plan, and discard observations referring to a changed/uninstalled skill.
+export function resolveObservedSkillPlan(value: unknown, catalog: SkillCatalog): SkillExecutionPlan | undefined {
+  if (!value || typeof value !== 'object' || !('type' in value) || value.type !== 'skill_plan'
+    || !('requested' in value) || !Array.isArray(value.requested) || !value.requested.length
+    || !value.requested.every(name => typeof name === 'string' && name.trim())) return;
+  try {
+    const plan = buildSkillExecutionPlan(value.requested, catalog);
+    const snapshot = JSON.parse(JSON.stringify(buildLitePlan(plan, catalog.list())));
+    if (isDeepStrictEqual(snapshot, value)) return plan;
+  } catch {
+    // A catalog reload can invalidate an observation before it is recorded.
+  }
 }
 
 export function formatSkillPayload(skill: SkillMeta): string {

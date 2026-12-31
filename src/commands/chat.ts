@@ -80,7 +80,7 @@ import { addAllowRule } from '../ai/permissions/settings.js';
 import { loadSettings, mergeRules } from '../ai/permissions/settings.js';
 import { createSkillCatalog, parseSlashCommand, formatSkillsContext, toSkillEntries, findSkillByCommandName } from '../ai/skills/loader.js';
 import { createSkillCatalogWatcher, type SkillCatalogWatcher } from '../ai/skills/watcher.js';
-import { createSkillTool } from '../ai/skills/tool.js';
+import { createSkillTool, resolveObservedSkillPlan } from '../ai/skills/tool.js';
 import { buildSkillExecutionPlan } from '../ai/skills/planner.js';
 import {
   activateSkillInvocation,
@@ -110,7 +110,7 @@ import {
   type InteractiveTurnChunkHandlers,
 } from './chat/runtime-turn-runner.js';
 import { createChatIntentTurnState } from './chat/intent-turn-state.js';
-import { createStrictSkillAdherenceFlow } from './chat/skill-adherence-flow.js';
+import { createStrictSkillAdherenceFlow, settleSingleShotSkills } from './chat/skill-adherence-flow.js';
 import {
   endStreamingPhaseForInterruptInOrder,
   ensureStreamingPhaseInOrder,
@@ -1167,11 +1167,8 @@ async function runChat(initialInput: string | undefined, opts: ChatOptions): Pro
     }
 
     try {
-      const parsed = JSON.parse(event.result) as { type?: string };
-      if (parsed.type !== 'skill_plan') {
-        return;
-      }
-      activateTrackedSkillPlan(parsed as ReturnType<typeof buildSkillExecutionPlan>, event.agentId);
+      const plan = resolveObservedSkillPlan(JSON.parse(event.result), skillCatalog);
+      if (plan) activateTrackedSkillPlan(plan, event.agentId);
     } catch (e) { log.warn('skill result JSON parse failed', (e as Error).message) }
   };
 
@@ -3336,6 +3333,7 @@ async function runChat(initialInput: string | undefined, opts: ChatOptions): Pro
       }
       await maybePrepareFreshContextHandoff();
       const turnTimeoutMs = resolveTurnTimeoutMs();
+      const firstTurnSkill = currentSkillExecutionState.invocations.length;
       const turnWatchdog = createTurnActivityWatchdog(turnTimeoutMs);
       try {
         await runNormalInputRuntimeTurn({
@@ -3388,6 +3386,7 @@ async function runChat(initialInput: string | undefined, opts: ChatOptions): Pro
         turnWatchdog.dispose();
       }
       await finalizeCurrentTurnIntentIfNeeded();
+      currentSkillExecutionState = settleSingleShotSkills(currentSkillExecutionState, firstTurnSkill, printChunks.join(''));
       await persistSession();
       if (opts.print || opts.json) {
         process.stdout.write(formatPrintOutput({

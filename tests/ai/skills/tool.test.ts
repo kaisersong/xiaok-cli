@@ -3,7 +3,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { writeFileSync, mkdirSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { createSkillTool } from '../../../src/ai/skills/tool.js';
+import { activateSkillInvocation, createEmptySessionSkillExecutionState } from '../../../src/ai/skills/execution-state.js';
+import { createSkillTool, resolveObservedSkillPlan } from '../../../src/ai/skills/tool.js';
 import { createSkillCatalog, loadSkills } from '../../../src/ai/skills/loader.js';
 import { buildToolList, ToolRegistry } from '../../../src/ai/tools/index.js';
 
@@ -103,6 +104,26 @@ strict: true
       examples: ['hello there'],
     });
     expect(payload.resolved[0]?.content).toContain('中文');
+  });
+
+  it('tracks a real compact plan with actual resource manifests and rejects altered results', async () => {
+    const catalog = createSkillCatalog(dir, dir, { builtinRoots: [] });
+    await catalog.reload();
+    const wire = JSON.parse(await createSkillTool(catalog).execute({ name: 'greet' }) as string);
+    const plan = resolveObservedSkillPlan(wire, catalog);
+    expect(plan).toBeDefined();
+    const { invocation } = activateSkillInvocation(createEmptySessionSkillExecutionState(), {
+      sessionId: 'one', agentId: 'agent', plan: plan!,
+    });
+    expect(invocation.plan.resolved[0]?.referencesManifest).toHaveLength(1);
+    expect(invocation.plan.resolved[0]?.scriptsManifest).toHaveLength(1);
+    expect(invocation.plan.strict).toBe(true);
+    expect(wire.resolved[0]).not.toHaveProperty('scriptsManifest');
+    expect(resolveObservedSkillPlan({ ...wire, strict: false }, catalog)).toBeUndefined();
+    expect(resolveObservedSkillPlan({ type: 'skill_plan', requested: [false] }, catalog)).toBeUndefined();
+    writeFileSync(join(dir, 'skills', 'greet', 'SKILL.md'), '---\nname: greet\ndescription: new\n---\nchanged');
+    await catalog.reload();
+    expect(resolveObservedSkillPlan(wire, catalog)).toBeUndefined();
   });
 
   it('returns error message for unknown skill', async () => {
