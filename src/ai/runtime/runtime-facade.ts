@@ -1,4 +1,3 @@
-import { runWithTurnOrigin } from '../../channels/turn-origin.js';
 import type { Agent, OnRuntimeEvent } from '../agent.js';
 import type { MessageBlock, StreamChunk } from '../../types.js';
 import type { PromptBuilder, PromptBuilderInput } from '../prompts/builder.js';
@@ -64,7 +63,6 @@ export class RuntimeFacade {
     }
 
     try {
-      await runWithTurnOrigin({ source: request.source, initiator: request.initiator, channelTurnId: request.channelTurnId }, async () => {
         const cacheKey = createPromptCacheAffinity(request.sessionId);
         if (cacheKey) {
           if (onRuntimeEvent) {
@@ -94,7 +92,6 @@ export class RuntimeFacade {
         } else {
           await this.options.agent.runTurn(input, onChunk, signal);
         }
-      });
     } catch (runError) {
       if (signal?.aborted || isAbortError(runError)) {
         this.rollbackSkillNames(newSkillsThisTurn);

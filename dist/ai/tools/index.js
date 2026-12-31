@@ -1,3 +1,6 @@
+import { retainCommandResult, commandResultVerdict } from './command-result.js';
+import { AsyncLocalStorage as ProcessAuthorizationStorage } from 'node:async_hooks';
+import { withOriginalToolWorkerResource } from '../../runtime/task-host/task-runtime-host.js';
 import { captureDirectHookSlot, assertDirectHookReturn } from './direct-hook-promise-boundary.js';
 import { AcceptedHookCalls } from './accepted-hook-calls.js';
 import { assertNativeRegistryCheckpointCurrent } from '../../runtime/task-host/workflow-restriction-checkpoint.js';
@@ -6,7 +9,7 @@ import { captureToolDescriptionMetadata, BUILTIN_READ_DESCRIPTION } from '../../
 import { isIntentProducerTool } from './intent-delegation.js';
 import { isObservationDelegationTool } from '../../runtime/sol-pi/delegation-tool-brand.js';
 import { registerBuiltinToolIdentity, inheritBuiltinToolIdentity, getBuiltinToolIdentity, isNativeReadonlyExecutionEligible } from './native-tool-identity.js';
-import { getCompoundSandboxPreparation, inheritCompoundSandboxPreparation } from '../../platform/sandbox/tool-wrappers.js';
+import { getCompoundSandboxPreparation, inheritCompoundSandboxPreparation, isScopedSandboxReadonlyTool } from '../../platform/sandbox/tool-wrappers.js';
 import { IntersectedPermissionManager } from '../permissions/intersection.js';
 import { measureToolResult, observationMetricsEnabled } from '../../runtime/trace/observation-metrics.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -30,9 +33,52 @@ import { webSearchTool } from './web-search.js';
 import { installSkillTool } from './install-skill.js';
 import { uninstallSkillTool } from './uninstall-skill.js';
 import { validateSkillTool } from './validate-skill.js';
-import { createRenderUiTool } from './render-ui.js';
+import { createKimJudgeTool } from './kim-judge.js';
+import { createKimStatusTool } from './kim-status.js';
 import { sanitizeToolOutput } from '../../shared/stream-safety/redact.js';
 import { buildCapabilityToolDefinition, buildToolSearchEntry, dedupeToolSearchCandidates, selectToolSearchCandidates, getCanonicalToolId, } from './tool-identity.js';
+const processAuthorizationFreeze = Object.freeze, processAuthorizationCreate = Object.create, ProcessAuthorizationError = Error;
+const processAuthorizationScopeGet = ProcessAuthorizationStorage.prototype.getStore, processAuthorizationScopeRun = ProcessAuthorizationStorage.prototype.run;
+const originalProcessAuthorizationScope = new ProcessAuthorizationStorage();
+const originalProcessAuthorizations = new WeakMap();
+const processAuthorizationGet = WeakMap.prototype.get, processAuthorizationSet = WeakMap.prototype.set, processAuthorizationApply = Reflect.apply;
+/** Read-only identity of the actual prepared Registry invocation. Fields on
+ * ToolExecutionContext never mint this token or a permission guard. */
+export function readCurrentOriginalToolProcessAuthorization() {
+    const token = processAuthorizationApply(processAuthorizationScopeGet, originalProcessAuthorizationScope, []);
+    if (!token)
+        return null;
+    const row = processAuthorizationApply(processAuthorizationGet, originalProcessAuthorizations, [token]);
+    if (!row || !row.active)
+        throw new ProcessAuthorizationError('TOOL_PROCESS_AUTHORIZATION_CLOSED');
+    return token;
+}
+export function assertOriginalToolProcessAuthorizationCurrent(token) {
+    const row = processAuthorizationApply(processAuthorizationGet, originalProcessAuthorizations, [token]);
+    if (!row || !row.active)
+        throw new ProcessAuthorizationError('TOOL_PROCESS_ORIGINAL_AUTHORIZATION_REQUIRED');
+    if (row.failed)
+        throw row.failure;
+    try {
+        row.current();
+    }
+    catch (error) {
+        row.failed = true;
+        row.failure = error;
+        throw error;
+    }
+    if (!row.active)
+        throw new ProcessAuthorizationError('TOOL_PROCESS_AUTHORIZATION_CLOSED');
+}
+/** Final local membership cut only. The immediately preceding full current
+ * check remains required; this does not consult public context callbacks. */
+export function assertOriginalToolProcessAuthorizationLocal(token) {
+    const row = processAuthorizationApply(processAuthorizationGet, originalProcessAuthorizations, [token]);
+    if (!row || !row.active)
+        throw new ProcessAuthorizationError('TOOL_PROCESS_ORIGINAL_AUTHORIZATION_REQUIRED');
+    if (row.failed)
+        throw row.failure;
+}
 // Capture singleton implementations at module initialization; a later factory call
 // cannot re-brand an in-place replacement as an audited native implementation.
 registerBuiltinToolIdentity(bashTool, 'command');
@@ -53,7 +99,8 @@ export function buildToolList(skillTool, workspace, extraTools = [], metadataSin
         installSkillTool,
         uninstallSkillTool,
         validateSkillTool,
-        createRenderUiTool(workspace),
+        createKimJudgeTool(),
+        createKimStatusTool(),
         ...extraTools,
     ];
     // These positions are constructed above by first-party native factories, before
@@ -73,8 +120,11 @@ function freezeObservationDefinition(value) {
     return value;
 }
 const observationPermissionAuthorities = new WeakMap();
+const scopedNativeReadonlyRegistries = new WeakSet();
+export function isScopedNativeReadonlyRegistry(registry) { return typeof registry === 'object' && registry !== null && scopedNativeReadonlyRegistries.has(registry); }
 export class ToolRegistry {
     #nativeReadonlyOnly;
+    #requireSandboxScope;
     get isNativeReadonlyOnly() { return this.#nativeReadonlyOnly; }
     admitsNativeReadonly(tool) {
         if (!this.#nativeReadonlyOnly)
@@ -82,7 +132,8 @@ export class ToolRegistry {
         if (!tool)
             return false;
         try {
-            return getBuiltinToolIdentity(tool) === 'readonly' && isNativeReadonlyExecutionEligible(tool);
+            return getBuiltinToolIdentity(tool) === 'readonly' && isNativeReadonlyExecutionEligible(tool)
+                && (!this.#requireSandboxScope || isScopedSandboxReadonlyTool(tool));
         }
         catch {
             return false;
@@ -119,9 +170,12 @@ export class ToolRegistry {
     }
     constructor(options, tools, metadata) {
         this.#nativeReadonlyOnly = options.nativeReadonlyOnly === true;
+        this.#requireSandboxScope = this.#nativeReadonlyOnly && options.requireSandboxScope === true;
+        if (this.#requireSandboxScope)
+            scopedNativeReadonlyRegistries.add(this);
         Object.defineProperty(this, 'isNativeReadonlyOnly', { get: () => this.#nativeReadonlyOnly, configurable: false });
         if (this.#nativeReadonlyOnly) {
-            if (options.compoundExecution || options.onToolObserved || options.protectedOutputGuard || options.onPrompt)
+            if (options.compoundExecution || options.onToolObserved || options.protectedOutputGuard || options.onPrompt || options.assertContextAdmission || options.recordUnprovenEffect || options.settledLocalExecutors)
                 throw Error('native_readonly_external_callback_denied');
             if (options.hooksRunner && (options.hookInputMode === 'direct-callback' || !isEmptyConfiguredHooksRunner(options.hooksRunner)))
                 throw Error('native_readonly_external_callback_denied');
@@ -262,6 +316,10 @@ export class ToolRegistry {
     }
     getToolDefinitions() {
         return [...this.tools.values()].filter(tool => this.admitsNativeReadonly(tool)).map((tool) => this.options.compoundExecution?.describeTool?.(tool) ?? tool.definition);
+    }
+    /** Tightening only: seal the actual normalized options owned by this registry. */
+    sealRegistryOptions() {
+        Object.defineProperty(this, 'options', { value: Object.freeze(this.options), writable: false, configurable: false });
     }
     /** Subclasses must run complete readonly admission before publishing any state. */
     preflightToolRegistration(tool) {
@@ -484,7 +542,7 @@ export class ToolRegistry {
         if (!record)
             throw new Error('prepared_tool_invocation_invalid_or_consumed');
         this.preparedInvocations.delete(prepared);
-        const result = await record.execute(projectResult);
+        const result = await withOriginalToolWorkerResource(() => record.execute(projectResult));
         record.context?.signal?.throwIfAborted();
         measureToolResult('registry_return', record.context?.toolInvocationId, record.name, result);
         return result;
@@ -565,6 +623,7 @@ export class ToolRegistry {
             return stop(`[dry-run] ${name}(${JSON.stringify(input)})`, 'handled');
         }
         const initialPolicyRevision = this.permissionManager.getRevision();
+        let continuationPolicyRevision = initialPolicyRevision;
         const decision = await this.permissionManager.check(registeredName, cloneToolInput(input));
         context?.signal?.throwIfAborted();
         if (authorityChanged() || initialPolicyRevision !== this.permissionManager.getRevision())
@@ -712,11 +771,20 @@ export class ToolRegistry {
                 context?.signal?.throwIfAborted();
                 return stop(`Error: ${permissionRequest?.message ?? `权限不足: ${name}`}`, 'denied');
             }
-            const approved = permissionRequest?.decision === 'allow'
-                ? true
-                : await this.options.onPrompt(registeredName, cloneToolInput(input), { tool, context });
+            let approved;
+            if (permissionRequest?.decision === 'allow')
+                approved = true;
+            else {
+                const promptToken = Object.freeze({});
+                const result = await this.permissionManager.runPromptAuthorization(promptToken, registeredName, cloneToolInput(input), () => this.options.onPrompt(registeredName, cloneToolInput(input), { tool, context }));
+                context?.signal?.throwIfAborted();
+                if (authorityChanged() || result.continuationRevision === undefined)
+                    return stop(changedError, 'invalidated');
+                approved = result.value;
+                continuationPolicyRevision = result.continuationRevision;
+            }
             context?.signal?.throwIfAborted();
-            if (authorityChanged() || initialPolicyRevision !== this.permissionManager.getRevision())
+            if (authorityChanged() || continuationPolicyRevision !== this.permissionManager.getRevision())
                 return stop(changedError, 'invalidated');
             permissionGrant = snapshotToolPermissionGrant(approved);
             if (approved !== true && !permissionGrant) {
@@ -804,7 +872,7 @@ export class ToolRegistry {
             preHookResult = await this.options.hooksRunner?.runPreHooks(registeredName, cloneToolInput(input));
         }
         context?.signal?.throwIfAborted();
-        if (authorityChanged() || initialPolicyRevision !== this.permissionManager.getRevision())
+        if (authorityChanged() || continuationPolicyRevision !== this.permissionManager.getRevision())
             return stop(changedError, 'invalidated');
         if (preHookResult && !preHookResult.ok) {
             return stop(`Error: ${preHookResult.message ?? `${name} blocked by pre hook`}`, 'blocked');
@@ -851,6 +919,8 @@ export class ToolRegistry {
         if (this.disposed)
             return stop('Error: tool registry is disposed', 'invalidated');
         const normalizeFailure = async (e) => {
+            if (name === 'bash' && context?.toolInvocationId)
+                context.runtimeFactSink?.emit({ invocationId: context.toolInvocationId, toolName: 'bash', factKind: 'command_result', exitCode: null });
             context?.signal?.throwIfAborted();
             if (isAbortError(e) || (e instanceof Error && e.message.startsWith('TOOL_IDLE_TIMEOUT')))
                 throw e;
@@ -906,8 +976,13 @@ export class ToolRegistry {
             if (this.tools.get(registeredName) !== tool)
                 return stop(`Error: tool ${name} is no longer registered`, 'invalidated');
             let invocationContext = context;
+            let commandFact;
             const assertInvocationCurrent = () => {
                 context?.signal?.throwIfAborted();
+                if (this.options.assertContextAdmission)
+                    assertSynchronousGrantResult(this.options.assertContextAdmission());
+                if (context?.assertContextAdmission)
+                    assertSynchronousGrantResult(context.assertContextAdmission());
                 context?.assertPermissionApproval?.();
                 if (permissionGrant)
                     assertSynchronousGrantResult(permissionGrant.assertCurrent());
@@ -947,7 +1022,13 @@ export class ToolRegistry {
             // Scoped native wrappers re-enter this guard after their own journal await,
             // including auto/boolean approvals which do not carry a grant object.
             if (context) {
-                invocationContext = { ...context, assertPermissionApproval: assertInvocationCurrent };
+                invocationContext = { ...context, assertPermissionApproval: assertInvocationCurrent,
+                    runtimeFactSink: { emit: fact => {
+                            if (name === 'bash' && fact.toolName === 'bash' && fact.factKind === 'command_result' && fact.invocationId === context.toolInvocationId)
+                                commandFact = retainCommandResult(commandFact, fact);
+                            context.runtimeFactSink?.emit(fact);
+                        } },
+                };
                 if (Object.isFrozen(context))
                     Object.freeze(invocationContext);
             }
@@ -961,10 +1042,28 @@ export class ToolRegistry {
                             await assertNativeRegistryCheckpointCurrent(this);
                             ctx?.signal?.throwIfAborted();
                             assertInvocationCurrent();
-                            return execute.call(tool, input, this.#nativeReadonlyOnly ? createNativeReadonlyExecutionContext(ctx) : ctx);
+                            const processToken = processAuthorizationFreeze(processAuthorizationCreate(null));
+                            const processRow = { active: true, failed: false, failure: undefined, current() {
+                                    if (!processRow.active)
+                                        throw new ProcessAuthorizationError('TOOL_PROCESS_AUTHORIZATION_CLOSED');
+                                    ctx?.signal?.throwIfAborted();
+                                    assertInvocationCurrent();
+                                    ctx?.signal?.throwIfAborted();
+                                } };
+                            processAuthorizationApply(processAuthorizationSet, originalProcessAuthorizations, [processToken, processRow]);
+                            try {
+                                if (this.options.recordUnprovenEffect && !(tool.permission === 'safe' && this.options.settledLocalExecutors?.get(tool) === execute && !this.options.hooksRunner && !this.options.onToolObserved && !this.options.protectedOutputGuard))
+                                    assertSynchronousGrantResult(this.options.recordUnprovenEffect(tool.definition.name));
+                                if (ctx?.recordUnprovenEffect && !(tool.permission === 'safe' && this.options.settledLocalExecutors?.get(tool) === execute && !this.options.hooksRunner && !this.options.onToolObserved && !this.options.protectedOutputGuard))
+                                    assertSynchronousGrantResult(ctx.recordUnprovenEffect(tool.definition.name));
+                                return await processAuthorizationApply(processAuthorizationScopeRun, originalProcessAuthorizationScope, [processToken, () => execute.call(tool, input, this.#nativeReadonlyOnly ? createNativeReadonlyExecutionContext(ctx) : ctx)]);
+                            }
+                            finally {
+                                processRow.active = false;
+                            }
                         },
                     });
-                    context?.signal?.throwIfAborted();
+                    assertInvocationCurrent();
                     const project = projectResult ?? context?.projectObservationResult;
                     if (project) {
                         rawResult = await project(rawResult);
@@ -1007,7 +1106,7 @@ export class ToolRegistry {
                         toolName: tool.definition.name,
                         input: cloneToolInput(input),
                         result: observedResult,
-                        ok: isSuccessfulToolResult(observedResult),
+                        ok: commandResultVerdict(commandFact) ?? (name === 'bash' ? isSuccessfulModelToolResult(observedResult) : isSuccessfulToolResult(observedResult)),
                     });
                     context?.signal?.throwIfAborted();
                     let warnings;
@@ -1203,7 +1302,10 @@ export const TOOL_CANCELLED_PREFIX = '（已取消: ';
  * Widening that one has a much larger blast radius and no test reachability,
  * so it is tracked as follow-up work rather than folded in here.
  */
-export function isSuccessfulModelToolResult(result) {
+export function isSuccessfulModelToolResult(result, commandFact) {
+    const verdict = commandResultVerdict(commandFact);
+    if (verdict !== undefined)
+        return verdict;
     const normalized = result.trimStart();
     // Intentionally not /^Error\b/: `Errors found: 0` must stay a failure here,
     // because relaxing it is the one change that would open a fail-open path.

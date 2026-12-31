@@ -2,7 +2,8 @@ import { types } from 'node:util';
 import { resolve, win32 } from 'node:path';
 import { resolveRealPath } from '../../ai/permissions/workspace.js';
 function normalizePathForMatch(path) {
-    return path.replace(/\\/g, '/').replace(/\/+$/g, '');
+    const normalized = path.replace(/\\/g, '/');
+    return normalized === '/' || /^[A-Za-z]:\/$/.test(normalized) ? normalized : normalized.replace(/\/+$/g, '');
 }
 const WINDOWS_ABSOLUTE_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/;
 /**
@@ -20,8 +21,8 @@ function matchesPrefix(prefixes, value) {
         return false;
     const normalizedValue = canonicalizePathForMatch(value);
     return prefixes.some((prefix) => {
-        const normalizedPrefix = canonicalizePathForMatch(prefix);
-        return normalizedValue === normalizedPrefix || normalizedValue.startsWith(`${normalizedPrefix}/`);
+        const normalizedPrefix = prefix;
+        return normalizedValue === normalizedPrefix || normalizedValue.startsWith(normalizedPrefix.endsWith('/') ? normalizedPrefix : `${normalizedPrefix}/`);
     });
 }
 export function extractSandboxAllowedPaths(rules) {
@@ -48,12 +49,12 @@ export function extractSandboxAllowedPaths(rules) {
     return prefixes;
 }
 const readonlyPolicyProofs = new WeakMap();
-const arrayPrototype = Array.prototype, some = arrayPrototype.some, includes = arrayPrototype.includes, push = arrayPrototype.push;
+const arrayPrototype = Array.prototype, some = arrayPrototype.some, includes = arrayPrototype.includes, push = arrayPrototype.push, map = arrayPrototype.map, every = arrayPrototype.every;
 const stringReplace = String.prototype.replace;
 function safeRuleArray(value) {
     if (!value || typeof value !== 'object' || types.isProxy(value) || !Array.isArray(value) || Object.getPrototypeOf(value) !== arrayPrototype)
         return false;
-    if (arrayPrototype.some !== some || arrayPrototype.includes !== includes || arrayPrototype.push !== push || String.prototype.replace !== stringReplace)
+    if (arrayPrototype.some !== some || arrayPrototype.includes !== includes || arrayPrototype.push !== push || arrayPrototype.map !== map || arrayPrototype.every !== every || String.prototype.replace !== stringReplace)
         return false;
     const descriptors = Object.getOwnPropertyDescriptors(value);
     return Reflect.ownKeys(descriptors).every(key => key === 'length' || typeof key === 'string' && /^(0|[1-9][0-9]*)$/.test(key) && 'value' in descriptors[key] && typeof descriptors[key].value === 'string');
@@ -76,8 +77,10 @@ export function createSandboxPolicy(options) {
     const legacyAllowlist = options.allowedPaths
         ? Array.from(options.allowedPaths)
         : [];
-    const allowlist = [...(options.pathAllowlist ?? legacyAllowlist)];
-    const denylist = options.pathDenylist ?? [];
+    const allowlist = [...(options.pathAllowlist ?? legacyAllowlist)].map(canonicalizePathForMatch);
+    const sourceDenylist = options.pathDenylist;
+    const originalDenylist = [...(sourceDenylist ?? [])];
+    const denylist = originalDenylist.map(canonicalizePathForMatch);
     const allowedEnv = new Set(options.allowedEnv ?? []);
     const policy = {
         checkPath(path) {
@@ -95,6 +98,12 @@ export function createSandboxPolicy(options) {
                 return { allowed: false, reason: 'path could not be normalized' };
             }
         },
+        getSearchScope() {
+            return Object.freeze({
+                allowedPaths: Object.freeze(allowlist.map(path => path)),
+                deniedPaths: Object.freeze(denylist.map(path => path)),
+            });
+        },
         filterEnv(env) {
             return Object.fromEntries(Object.entries(env).filter(([key]) => allowedEnv.has(key)));
         },
@@ -104,7 +113,7 @@ export function createSandboxPolicy(options) {
                 : { allowed: true };
         },
         expandAllowedPaths(paths) {
-            for (const path of paths) {
+            for (const path of paths.map(canonicalizePathForMatch)) {
                 if (!allowlist.includes(path)) {
                     allowlist.push(path);
                 }
@@ -120,7 +129,8 @@ export function createSandboxPolicy(options) {
             if (!current || !('value' in current) || current.value !== functions[key].value)
                 return false;
         }
-        return safeRuleArray(allowlist) && safeRuleArray(denylist) && safeNetworkOption(options);
+        return safeRuleArray(allowlist) && safeRuleArray(denylist) && safeNetworkOption(options)
+            && (!sourceDenylist || safeRuleArray(sourceDenylist) && sourceDenylist.length === originalDenylist.length && sourceDenylist.every((path, index) => path === originalDenylist[index]));
     });
     return policy;
 }

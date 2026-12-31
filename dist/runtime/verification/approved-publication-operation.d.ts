@@ -1,4 +1,4 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type createVerificationCompletionComposition } from './completion-composition.js';
 import { type createApprovedVerificationOperations } from './approved-verification-operation.js';
 import type { createReceiverTransport } from './receiver-transport.js';
@@ -200,44 +200,44 @@ export declare function createApprovedPublicationOperations(input: {
     observeOwner(raw: unknown, p: ControllerPeer, signal: AbortSignal): Promise<Readonly<{
         owner: Readonly<VerificationOwner>;
         businessRevision: number;
-        currentVerification: "unavailable" | "valid" | "needs_revalidation";
+        currentVerification: "valid" | "unavailable" | "needs_revalidation";
         publication: Readonly<{
             status: "absent";
         }>;
     }> | Readonly<{
         owner: Readonly<VerificationOwner>;
         businessRevision: number;
-        currentVerification: "unavailable" | "valid" | "needs_revalidation";
+        currentVerification: "valid" | "unavailable" | "needs_revalidation";
         publication: Readonly<{
-            status: "unknown" | "cancelled" | "committed";
+            status: "unknown" | "committed" | "cancelled";
             current: boolean;
             operationId: string;
             fullTupleHash: string;
         }>;
     }>>;
     recoverExpired(raw: unknown, p: ControllerPeer, signal: AbortSignal): Promise<Readonly<{
-        status: "unknown" | "cancelled" | "committed";
+        status: "unknown" | "committed" | "cancelled";
         owner: VerificationOwner;
         operationId: string;
         fullTupleHash: string;
         businessRevision: number;
-        currentVerification: "unavailable" | "valid" | "needs_revalidation";
+        currentVerification: "valid" | "unavailable" | "needs_revalidation";
     }>>;
     approve(raw: unknown, p: ControllerPeer, signal: AbortSignal): Promise<Readonly<{
-        status: "unknown" | "cancelled" | "committed";
+        status: "unknown" | "committed" | "cancelled";
         owner: VerificationOwner;
         operationId: string;
         fullTupleHash: string;
         businessRevision: number;
-        currentVerification: "unavailable" | "valid" | "needs_revalidation";
+        currentVerification: "valid" | "unavailable" | "needs_revalidation";
     }>>;
     reconcile(raw: unknown, p: ControllerPeer, signal: AbortSignal): Promise<Readonly<{
-        status: "unknown" | "cancelled" | "committed";
+        status: "unknown" | "committed" | "cancelled";
         owner: VerificationOwner;
         operationId: string;
         fullTupleHash: string;
         businessRevision: number;
-        currentVerification: "unavailable" | "valid" | "needs_revalidation";
+        currentVerification: "valid" | "unavailable" | "needs_revalidation";
     }>>;
     close(): Promise<void>;
 }>;

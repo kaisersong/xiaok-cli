@@ -1,4 +1,4 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type InstalledControllerLifetime } from './installed-controller-lifetime.js';
 import { type createInstalledRootBrokerClient } from './root-broker-client.js';
 import { type createSharedBlobCapacity } from './shared-blob-capacity.js';

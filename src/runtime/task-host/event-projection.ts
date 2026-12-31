@@ -2,7 +2,6 @@ import { isModelTextRepetitionError } from '../../ai/runtime/model-text-repetiti
 import { formatTaskToolResultResponse } from './tool-result-response.js';
 import type { RuntimeEvent } from '../events.js';
 import type { ArtifactKind, DesktopTaskEvent, PlanStep, TaskUnderstanding } from './types.js';
-import { A2UI_MIME_TYPE, isA2UIMimeType, summarizeRenderUiInput } from '../../a2ui/index.js';
 import {parseNativeApprovalOwner} from './native-approval-owner.js';
 
 interface ProjectRuntimeEventInput {
@@ -225,6 +224,41 @@ function projectRuntimeEventToInternalEvents(event: RuntimeEvent): DesktopTaskEv
  * Extract canvas-specific structured events from runtime events.
  * These are emitted in addition to the existing progress events (backward compatible).
  */
+// Preserve redaction for legacy render_ui events after removing the a2ui runtime.
+function formatA2UIBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function summarizeRenderUiInput(input: unknown): {
+  title: string;
+  sectionCount: number;
+  payloadBytes: number;
+  summary: string;
+} {
+  const record = input != null && typeof input === 'object' && !Array.isArray(input)
+    ? input as Record<string, unknown>
+    : {};
+  const title = typeof record.title === 'string' && record.title.trim()
+    ? record.title.trim()
+    : 'Untitled UI';
+  const sectionCount = Array.isArray(record.sections) ? record.sections.length : 0;
+  const payloadBytes = new TextEncoder().encode(JSON.stringify({
+    title: record.title,
+    sections: record.sections,
+    data: record.data,
+  })).length;
+  const sectionLabel = sectionCount === 1 ? 'section' : 'sections';
+  return {
+    title,
+    sectionCount,
+    payloadBytes,
+    summary: `[A2UI] ${title} - ${sectionCount} ${sectionLabel}, ${formatA2UIBytes(payloadBytes)}`,
+  };
+}
+
 function projectRuntimeEventToCanvasEvents(event: RuntimeEvent): DesktopTaskEvent[] {
   if (event.type === 'pre_tool_use') {
     const display = event.toolName === 'render_ui' ? summarizeRenderUiInput(event.toolInput) : null;
@@ -274,6 +308,12 @@ function projectRuntimeEventToCanvasEvents(event: RuntimeEvent): DesktopTaskEven
   return [];
 }
 
+// Recognize legacy a2ui artifacts without restoring the a2ui renderer.
+const LEGACY_A2UI_MIME_TYPE = 'application/vnd.xiaok.a2ui+json';
+function isLegacyA2UIMimeType(value: unknown): boolean {
+  return typeof value === 'string' && value.toLowerCase().split(';')[0]?.trim() === LEGACY_A2UI_MIME_TYPE;
+}
+
 function normalizeArtifactKind(kind: string): ArtifactKind {
   const normalized = kind.toLowerCase();
   if (normalized === 'pptx') return 'pptx';
@@ -298,7 +338,7 @@ function artifactFromToolResponse(toolUseId: string, turnId: string, response: u
     : typeof record.output_path === 'string' ? record.output_path.trim() : '';
   if (!filePath) return null;
   const declaredKind = typeof record.kind === 'string' ? record.kind : '';
-  const kind = isA2UIMimeType(mimeType)
+  const kind = isLegacyA2UIMimeType(mimeType)
     ? 'a2ui'
     : mimeType === 'text/markdown'
       ? 'text'
@@ -325,7 +365,7 @@ function artifactFromToolResponse(toolUseId: string, turnId: string, response: u
     creator: typeof record.creator === 'string' && record.creator.trim()
       ? record.creator.trim()
       : 'agent',
-    mimeType: mimeType || (kind === 'a2ui' ? A2UI_MIME_TYPE : undefined),
+    mimeType: mimeType || (kind === 'a2ui' ? LEGACY_A2UI_MIME_TYPE : undefined),
   };
 }
 

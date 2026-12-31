@@ -1,9 +1,20 @@
+import { realpathSync } from 'node:fs';
+import { withSearchScope } from '../../ai/tools/search-scope-context.js';
+import { hasOriginalMainSdkBridgeInstallation } from '../../runtime/verification/original-main-sdk-bridge.js';
 import { types } from 'node:util';
+import { resolve } from 'node:path';
 import { isReadonlySandboxEnforcer } from './enforcer.js';
+import { withSandboxSearchScope } from './search-scope.js';
 import { inheritBuiltinToolIdentity } from '../../ai/tools/native-tool-identity.js';
 function normalizeOptions(options) { return typeof options === 'function' ? { onSandboxDenied: options } : options ?? {}; }
 function detectNetworkIntent(command) { return /(curl|wget|https?:\/\/|npm\s+install|pnpm\s+add|yarn\s+add|git\s+clone)/i.test(command); }
 const compoundPreparations = new WeakMap();
+const readonlyScopes = new WeakMap();
+/** A path scope is host wrapper authority, never a readOnly/name descriptor. */
+export function isScopedSandboxReadonlyTool(tool) {
+    const binding = readonlyScopes.get(tool);
+    return !!binding && binding.execute === tool.execute && binding.current();
+}
 /** Only first-party wrappers created below possess this port. A plugin property
  * named compoundPrepare is not consulted and cannot issue a preparation grant. */
 export function getCompoundSandboxPreparation(tool) {
@@ -23,6 +34,8 @@ export function inheritCompoundSandboxPreparation(source, target) {
     if (target.execute !== source.execute || target.permission !== source.permission || target.definition.name !== source.definition.name)
         throw Error('compound_sandbox_clone_changed');
     compoundPreparations.set(target, { execute: target.execute, prepare });
+    if (source !== target && isScopedSandboxReadonlyTool(source))
+        readonlyScopes.set(target, { execute: target.execute, current: () => isScopedSandboxReadonlyTool(source) });
 }
 export function applySandboxToTools(tools, enforcer, optionsOrCallback) {
     if (!enforcer)
@@ -30,11 +43,14 @@ export function applySandboxToTools(tools, enforcer, optionsOrCallback) {
     const options = normalizeOptions(optionsOrCallback);
     return tools.map(tool => {
         const name = tool.definition.name;
-        if (!['bash', 'read', 'write', 'edit'].includes(name))
+        if (!['bash', 'read', 'write', 'edit', 'grep', 'glob'].includes(name))
             return tool;
+        const search = name === 'grep' || name === 'glob';
         const prepare = async (input, context, allowPrompt) => {
             context?.signal?.throwIfAborted();
-            const path = name === 'bash' ? input.workdir : input.file_path;
+            if (search && input.path !== undefined && typeof input.path !== 'string')
+                return 'Error: sandbox denied invalid search path';
+            const path = search ? resolve(input.path || process.cwd()) : name === 'bash' ? input.workdir : input.file_path;
             if (typeof path === 'string') {
                 const decision = enforcer.enforceFile(path);
                 if (!decision.allowed) {
@@ -52,12 +68,23 @@ export function applySandboxToTools(tools, enforcer, optionsOrCallback) {
             return undefined;
         };
         const wrapped = { ...tool, execute: async (input, context) => {
-                const denial = await prepare(input, context, !context?.compoundPhase);
+                // Resolve once before a possible approval await; never mutate shared input.
+                const effective = search ? { ...input, path: typeof input.path === 'string' ? resolve(input.path || process.cwd()) : input.path === undefined ? process.cwd() : input.path } : input;
+                const denial = await prepare(effective, context, !context?.compoundPhase);
                 if (denial)
                     return denial;
                 context?.signal?.throwIfAborted();
                 context?.assertPermissionApproval?.();
-                return tool.execute(input, context);
+                if (search) {
+                    if (hasOriginalMainSdkBridgeInstallation()) {
+                        const path = realpathSync(effective.path);
+                        if (!enforcer.enforceFile(path).allowed)
+                            return 'Error: sandbox denied search path';
+                        return tool.execute({ ...effective, path }, withSandboxSearchScope(withSearchScope(context, enforcer.getSearchScope()), enforcer));
+                    }
+                    return tool.execute(effective, withSandboxSearchScope(context, enforcer));
+                }
+                return tool.execute(effective, context);
             } };
         inheritBuiltinToolIdentity(tool, wrapped, () => {
             if (!isReadonlySandboxEnforcer(enforcer) || types.isProxy(options) || ![Object.prototype, null].includes(Object.getPrototypeOf(options)))
@@ -67,6 +94,8 @@ export function applySandboxToTools(tools, enforcer, optionsOrCallback) {
                 return 'value' in callback && callback.value === undefined;
             return Object.getOwnPropertyDescriptor(Object.prototype, 'onSandboxDenied') === undefined;
         });
+        if (['read', 'grep', 'glob'].includes(name))
+            readonlyScopes.set(wrapped, { execute: wrapped.execute, current: () => isReadonlySandboxEnforcer(enforcer) && enforcer.getSearchScope().allowedPaths.length > 0 });
         compoundPreparations.set(wrapped, { execute: wrapped.execute, prepare: (input, context) => prepare(input, context, true) });
         return wrapped;
     });

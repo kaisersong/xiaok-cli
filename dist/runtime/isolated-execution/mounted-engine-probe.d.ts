@@ -1,5 +1,5 @@
 import type { ExecutionWriteContext } from '../verification/execution-command-dispatch.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { DockerEngineTransport } from './docker-engine-transport.js';
 import type { QuiescenceExpectation } from './physical-quiescence.js';
 import type { createVerificationBlobBudget } from '../verification/blob-budget.js';

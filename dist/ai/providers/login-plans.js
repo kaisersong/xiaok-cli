@@ -1,4 +1,4 @@
-import { getProviderModelVariant, getProviderProfile } from './registry.js';
+import { GLM_CODING_BASE_URL, getProviderModelVariant, getProviderProfile } from './registry.js';
 /** Plan selection belongs to credential setup; runtime uses the saved endpoint. */
 export function getProviderLoginPlans(providerId) {
     const profile = getProviderProfile(providerId);
@@ -11,7 +11,7 @@ export function getProviderLoginPlans(providerId) {
         ];
     if (providerId === 'glm')
         return [
-            { id: 'coding', label: 'GLM Coding Plan（编码套餐）', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4', keyPortal: 'https://www.bigmodel.cn/console/overview', defaultModel: getProviderModelVariant('glm', 'GLM-5.3') },
+            { id: 'coding', label: 'GLM Coding Plan（编码套餐）', baseUrl: GLM_CODING_BASE_URL, keyPortal: 'https://www.bigmodel.cn/console/overview', defaultModel: getProviderModelVariant('glm', 'GLM-5.3') },
             { id: 'api', label: 'GLM 标准 API（按量计费）', baseUrl: profile.baseUrl, keyPortal: 'https://open.bigmodel.cn/usercenter/apikeys', defaultModel: profile.defaultModel },
         ];
     if (providerId === 'minimax')

@@ -5,6 +5,7 @@ import { assertInstalledControllerLifetime } from './installed-controller-lifeti
 import { assertRootProtectedFile, assertRootProtectedExecutable } from './installed-identity.js';
 import { parseDeploymentPackageInventory, verifyDeploymentPackage } from './deployment-package.js';
 import { readExistingEngineBootstrap } from './engine-bootstrap-journal.js';
+import { assertPrivateEngineImageStore } from './engine-image-store.js';
 import { buildPrivateMacEnginePlan } from './macos-engine-bootstrap.js';
 import { runInstallationCommand, assertInstallationCommandIdle } from './installation-command.js';
 import { verifyEngineBinaryCensus, ENGINE_BINARY_CENSUS_SCRIPT } from './engine-binary-census.js';
@@ -76,6 +77,7 @@ export async function attachInstalledMacEngineForMaintenance(input) {
             throw Error('maintenance_engine_guest');
         const docker = '/usr/local/lib/xiaok-engine/docker --host unix:///run/xiaok-engine/docker.sock';
         const engine = JSON.parse(await shell(`${docker} info --format '{{json .}}'\n`));
+        assertPrivateEngineImageStore(engine);
         if (engine.ID !== baseline.observation.engineId || engine.OSType !== 'linux' || !['aarch64', 'arm64'].includes(engine.Architecture))
             throw Error('maintenance_engine_identity_changed');
         await shell(`set -eu\n[ ! -L /etc/systemd/system/xiaok-engine.service ]\nprintf '%s  %s\\n' '${hash(plan.unit)}' '/etc/systemd/system/xiaok-engine.service' | sha256sum -c - >/dev/null\nsystemctl is-active --quiet xiaok-engine.service\n`);

@@ -1,3 +1,4 @@
+import { authorizeMainRootFamilyEnrollmentPending } from './main-root-family-enrollment-authorization.js';
 import { createApplicationReviewRegistry } from './application-review-registry.js';
 import { applicationBindingReviewBytes } from './application-binding-review.js';
 import { createProfileSourceCustodyRegistry } from './profile-source-custody-registry.js';
@@ -54,6 +55,7 @@ export async function startInstalledMacRootBroker() {
     const rootStat = lstatSync(root);
     if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || rootStat.uid !== 0 || (rootStat.mode & 0o077) !== 0)
         throw Error('broker_root_directory');
+    let mainRootPhysicalUnknown = false;
     const lock = openPrivateVerificationDatabase(root);
     const maxPages = Math.floor(1024 ** 2 / Number(lock.pragma('page_size', { simple: true })));
     if (Number(lock.pragma(`max_page_count=${maxPages}`, { simple: true })) > maxPages) {
@@ -68,7 +70,7 @@ export async function startInstalledMacRootBroker() {
         lock.exec('BEGIN EXCLUSIVE');
         syncDirectoryTreeStrict(root);
         // Parent is root-owned but searchable; private state remains0700. Peer gate is kernel authenticated.
-        const accountHelper = helper('account-generation'), enrollmentAuthorizer = helper('broker-enroll-authorize'), publicationAuthorizer = helper('broker-publish-authorize'), archiveAuthorizer = helper('broker-archive-authorize'), applicationAuthorizer = helper('broker-application-authorize'), sourceAuthorizer = helper('broker-source-authorize');
+        const accountHelper = helper('account-generation'), enrollmentAuthorizer = helper('broker-enroll-authorize'), mainRootAuthorizer = helper('broker-mainroot-enroll-authorize'), publicationAuthorizer = helper('broker-publish-authorize'), archiveAuthorizer = helper('broker-archive-authorize'), applicationAuthorizer = helper('broker-application-authorize'), sourceAuthorizer = helper('broker-source-authorize');
         const socketPath = join(base, 'broker.sock');
         if (existsSync(socketPath)) {
             const stat = lstatSync(socketPath);
@@ -111,7 +113,7 @@ export async function startInstalledMacRootBroker() {
                 throw Error('broker_config_changed'); return clock.sample(); }, async resolveAccount(uid) { assertRootProtectedExecutable(accountHelper); const bytes = await runBrokerHelper({ executable: accountHelper, args: [String(uid)], maximumOutput: 1024, timeoutMs: 5000, signal: new AbortController().signal }); const facts = JSON.parse(bytes.toString('utf8')); shape(facts, ['uid', 'accountGeneration', 'source']); if (facts.uid !== uid || facts.source !== 'macos-local-generateduid')
                 throw Error('broker_account_identity'); return facts.accountGeneration; }, async observe(peer) { assertRootProtectedExecutable(processHelper); const bytes = await runBrokerHelper({ executable: processHelper, args: [String(peer.pid)], maximumOutput: 4096, timeoutMs: 5000, signal: new AbortController().signal }); const fact = JSON.parse(bytes.toString('utf8')); if (fact.pid !== peer.pid || fact.uid !== peer.uid || fact.realUid !== peer.uid || typeof fact.startIdentity !== 'string')
                 throw Error('broker_process_identity'); return fact.startIdentity; } });
-        sourceRegistry = createProfileSourceCustodyRegistry({ authorityId: config.authorityId, allowedUserIds: config.allowedUserIds, directoryHelper: helper('broker-source-lock-custody'), sqliteHelper: helper('broker-source-sqlite-custody'),
+        sourceRegistry = createProfileSourceCustodyRegistry({ authorityId: config.authorityId, allowedUserIds: config.allowedUserIds, directoryHelper: helper('broker-source-lock-custody'), sqliteHelper: helper('broker-source-sqlite-custody'), rootNmpHelper: helper('broker-root-nmp-custody'),
             clock() { assertRootProtectedFile(configPath); if (!readFileSync(configPath).equals(configBytes))
                 throw Error('broker_config_changed'); return clock.sample(); },
             async observe(peer, signal) { assertRootProtectedExecutable(processHelper); const bytes = await runBrokerHelper({ executable: processHelper, args: [String(peer.pid)], maximumOutput: 4096, timeoutMs: 5000, signal }); const fact = JSON.parse(bytes.toString('utf8')); if (fact.pid !== peer.pid || fact.uid !== peer.uid || fact.realUid !== peer.uid || typeof fact.startIdentity !== 'string')
@@ -163,6 +165,29 @@ export async function startInstalledMacRootBroker() {
                     if (request.method === 'sources.capture') {
                         shape(p, ['challengeId', 'reviewHash']);
                         return Buffer.from(canonicalVerificationJson(await sourceRegistry.capture({ challengeId: p.challengeId, reviewHash: p.reviewHash }, peer, signal)));
+                    }
+                    if (request.method === 'sources.rootNmp.capture') {
+                        shape(p, ['challengeId', 'reviewHash']);
+                        return Buffer.from(canonicalVerificationJson(await sourceRegistry.captureRootNmp({ challengeId: p.challengeId, reviewHash: p.reviewHash }, peer, signal)));
+                    }
+                    if (request.method === 'sources.rootNmp.read') {
+                        shape(p, ['handle', 'offset', 'length']);
+                        const bytes = await sourceRegistry.readRootNmp(p.handle, p.offset, p.length, peer, signal);
+                        return Buffer.from(canonicalVerificationJson({ offset: p.offset, bytes: bytes.toString('base64') }));
+                    }
+                    if (request.method === 'sources.physical.start') {
+                        shape(p, ['handle']);
+                        return Buffer.from(canonicalVerificationJson(await sourceRegistry.startPhysicalObservation(p.handle, peer, signal)));
+                    }
+                    if (request.method === 'sources.physical.page') {
+                        shape(p, ['handle', 'observationId', 'offset', 'length']);
+                        const bytes = await sourceRegistry.readPhysicalObservation(p.handle, p.observationId, p.offset, p.length, peer, signal);
+                        return Buffer.from(canonicalVerificationJson({ offset: p.offset, bytes: bytes.toString('base64') }));
+                    }
+                    if (request.method === 'sources.physical.release') {
+                        shape(p, ['handle', 'observationId']);
+                        await sourceRegistry.releasePhysicalObservation(p.handle, p.observationId, peer, signal);
+                        return Buffer.from('{}');
                     }
                     if (request.method === 'sources.manifest') {
                         shape(p, ['handle', 'offset', 'length']);
@@ -233,6 +258,15 @@ export async function startInstalledMacRootBroker() {
                             async resolveAccount(uid, signal) { const bytes = await runBrokerHelper({ executable: accountHelper, args: [String(uid)], maximumOutput: 1024, timeoutMs: 5000, signal }); const value = JSON.parse(bytes.toString('utf8')); shape(value, ['uid', 'accountGeneration', 'source']); if (value.uid !== uid || value.source !== 'macos-local-generateduid')
                                 throw Error('broker_account_identity'); return value.accountGeneration; },
                             async approve(input, signal) { const bytes = await runBrokerHelper({ executable: '/bin/launchctl', args: ['asuser', String(input.uid), archiveAuthorizer, String(input.uid), String(input.auditSessionId), String(input.continuousDeadlineMs)], stdin: input.reviewBytes, maximumOutput: 128, timeoutMs: 120000, signal }); return bytes.toString('ascii').trim(); },
+                        });
+                        return Buffer.from(canonicalVerificationJson(result));
+                    }
+                    if (request.method === 'main-root-family.authorize') {
+                        shape(p, ['requestSource', 'review']);
+                        const result = await authorizeMainRootFamilyEnrollmentPending({ requestSource: p.requestSource, review: p.review }, { authorityId: config.authorityId, allowedUserIds: config.allowedUserIds, signal, clock: clock.sample, retainPhysicalUnknown() { mainRootPhysicalUnknown = true; retainedBrokerLocks.add(lock); },
+                            async resolveAccount(uid, signal) { const bytes = await runBrokerHelper({ executable: accountHelper, args: [String(uid)], maximumOutput: 1024, timeoutMs: 5000, signal }); const value = JSON.parse(bytes.toString('utf8')); shape(value, ['uid', 'accountGeneration', 'source']); if (value.uid !== uid || value.source !== 'macos-local-generateduid')
+                                throw Error('broker_account_identity'); return value.accountGeneration; },
+                            async approve(input, signal) { const bytes = await runBrokerHelper({ executable: '/bin/launchctl', args: ['asuser', String(input.uid), mainRootAuthorizer, String(input.uid), String(input.auditSessionId), String(input.continuousDeadlineMs)], stdin: input.reviewBytes, maximumOutput: 128, timeoutMs: 120000, signal }); return bytes.toString('ascii').trim(); },
                         });
                         return Buffer.from(canonicalVerificationJson(result));
                     }
@@ -308,7 +342,7 @@ export async function startInstalledMacRootBroker() {
                     }
                     throw Error('broker_method');
                 };
-                return ['application.authorize', 'archive.authorize', 'enrollment.authorize', 'publication.authorize', 'materials.authorize'].includes(request.method) ? sourceRegistry.runNative(execute) : execute();
+                return ['main-root-family.authorize', 'application.authorize', 'archive.authorize', 'enrollment.authorize', 'publication.authorize', 'materials.authorize'].includes(request.method) ? sourceRegistry.runNative(execute) : execute();
             },
         });
     }
@@ -316,14 +350,15 @@ export async function startInstalledMacRootBroker() {
         publicationRegistry?.close();
         applicationRegistry?.close();
         const results = await Promise.allSettled([ipc?.close(), receiverClock?.close(), sourceRegistry?.close()]);
-        if (results.every(r => r.status === 'fulfilled'))
+        if (!mainRootPhysicalUnknown && results.every(r => r.status === 'fulfilled'))
             lock.close();
         else
             retainedBrokerLocks.add(lock);
         throw error;
     }
     let closed;
-    return Object.freeze({ close() { return closed ??= (async () => { publicationRegistry?.close(); applicationRegistry?.close(); const results = await Promise.allSettled([ipc.close(), receiverClock.close(), sourceRegistry.close()]); const failures = results.filter(r => r.status === 'rejected'); if (failures.length) {
+    return Object.freeze({ close() { return closed ??= (async () => { publicationRegistry?.close(); applicationRegistry?.close(); const results = await Promise.allSettled([ipc.close(), receiverClock.close(), sourceRegistry.close()]); const failures = results.filter(r => r.status === 'rejected'); if (mainRootPhysicalUnknown)
+            failures.push({ status: 'rejected', reason: Error('main_root_enrollment_physical_unknown') }); if (failures.length) {
             retainedBrokerLocks.add(lock);
             throw new AggregateError(failures, 'broker_shutdown_unknown');
         } lock.close(); })(); } });

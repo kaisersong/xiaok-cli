@@ -2,7 +2,7 @@
  * Process start identity (design v58 §4.4).
  *
  * A bare pid is not an identity: pids are reused, so a stale claim/pin whose pid
- * happens to be alive again must not look live. POSIX reads the start time with
+ * happens to be alive again must not look live. Linux reads kernel boot/start ticks; other POSIX reads the start time with
  * fixed `ps` arguments; Windows reads CreationDate/ParentProcessId through a
  * fixed-allowlist PowerShell CIM query. When the probe itself is unavailable we
  * fail closed (return `unknown`) rather than guessing "dead", because guessing

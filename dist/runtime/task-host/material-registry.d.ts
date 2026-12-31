@@ -33,14 +33,14 @@ export declare class MaterialRegistry {
     private indexFailure;
     private closing;
     constructor(options: MaterialRegistryOptions);
-    importMaterial(input: ImportMaterialInput): Promise<MaterialRecord>;
+    importMaterial(input: ImportMaterialInput, beforeEffects?: () => void): Promise<MaterialRecord>;
     sealAndDrainInstanceMutations(): Promise<void>;
     get(materialId: string): MaterialRecord | undefined;
     list(taskId: string): MaterialRecord[];
-    updateMaterialExtraction(materialId: string, extraction: MaterialExtractionUpdate): Promise<MaterialRecord>;
+    updateMaterialExtraction(materialId: string, extraction: MaterialExtractionUpdate, text?: undefined, beforeEffects?: () => void): Promise<MaterialRecord>;
     updateMaterialExtraction(materialId: string, extraction: MaterialExtractionUpdate & {
         parseStatus: 'parsed';
-    }, text: string): Promise<MaterialRecord>;
+    }, text: string, beforeEffects?: () => void): Promise<MaterialRecord>;
     toView(record: MaterialRecord): MaterialView;
     toViews(records: MaterialRecord[]): MaterialView[];
     private assertIndexWritable;

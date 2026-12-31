@@ -1,3 +1,5 @@
+import { readPublicationPageBytes } from './controller-client.js';
+import { LEGACY_PUBLICATION_PAGE_BASE64, MAX_PUBLICATION_PAGE_BASE64, MAX_PUBLICATION_PAGE_BYTES } from './publication-page-size.js';
 import { createHash } from 'node:crypto';
 import { canonicalVerificationJson as json } from './protocol.js';
 function snapshot(raw, keys) { const v = JSON.parse(json(raw)); if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).sort().join(',') !== keys.sort().join(','))
@@ -39,15 +41,17 @@ export function createPublicationClient(input) {
         const chunks = [];
         do {
             signal?.throwIfAborted();
-            const page = snapshot(await call('publication.readOwnerPayload', { ownerKind: boundOwner.ownerKind, ownerId: boundOwner.ownerId, operationId: publication.operationId, fullTupleHash: publication.fullTupleHash, offset, maxBytes: 262144 }, signal), ['owner', 'businessRevision', 'operationId', 'fullTupleHash', 'payloadHash', 'totalBytes', 'offset', 'bytes', 'eof']);
-            if (json(owner(page.owner)) !== json(boundOwner) || page.businessRevision !== expected.businessRevision || page.operationId !== publication.operationId || page.fullTupleHash !== publication.fullTupleHash || !Number.isSafeInteger(page.totalBytes) || page.totalBytes < 1 || page.totalBytes > 32 * 1024 ** 2 || typeof page.payloadHash !== 'string' || !/^[a-f0-9]{64}$/.test(page.payloadHash) || page.offset !== offset || typeof page.bytes !== 'string' || page.bytes.length > 349528 || typeof page.eof !== 'boolean')
+            const requestedMax = readPublicationPageBytes(input.transport);
+            const encodedMax = requestedMax === MAX_PUBLICATION_PAGE_BYTES ? MAX_PUBLICATION_PAGE_BASE64 : LEGACY_PUBLICATION_PAGE_BASE64;
+            const page = snapshot(await call('publication.readOwnerPayload', { ownerKind: boundOwner.ownerKind, ownerId: boundOwner.ownerId, operationId: publication.operationId, fullTupleHash: publication.fullTupleHash, offset, maxBytes: requestedMax }, signal), ['owner', 'businessRevision', 'operationId', 'fullTupleHash', 'payloadHash', 'totalBytes', 'offset', 'bytes', 'eof']);
+            if (json(owner(page.owner)) !== json(boundOwner) || page.businessRevision !== expected.businessRevision || page.operationId !== publication.operationId || page.fullTupleHash !== publication.fullTupleHash || !Number.isSafeInteger(page.totalBytes) || page.totalBytes < 1 || page.totalBytes > 32 * 1024 ** 2 || typeof page.payloadHash !== 'string' || !/^[a-f0-9]{64}$/.test(page.payloadHash) || page.offset !== offset || typeof page.bytes !== 'string' || page.bytes.length > encodedMax || typeof page.eof !== 'boolean')
                 throw Error('publication_client_payload_page');
             if (total !== undefined && (total !== page.totalBytes || payloadHash !== page.payloadHash))
                 throw Error('publication_client_payload_changed');
             total = page.totalBytes;
             payloadHash = page.payloadHash;
             const bytes = Buffer.from(page.bytes, 'base64');
-            if (bytes.toString('base64') !== page.bytes || bytes.length > 262144 || offset + bytes.length > total || page.eof !== (offset + bytes.length === total) || (!bytes.length && !page.eof))
+            if (bytes.toString('base64') !== page.bytes || bytes.length > requestedMax || offset + bytes.length > total || page.eof !== (offset + bytes.length === total) || (!bytes.length && !page.eof))
                 throw Error('publication_client_payload_page');
             chunks.push(bytes);
             offset += bytes.length;
@@ -62,6 +66,19 @@ export function createPublicationClient(input) {
     }
     return Object.freeze({
         readPayload,
+        /** Compatibility composition; each page keeps the original guarded reader.
+         * This observation is not an atomic transaction or a local write grant. */
+        async readCurrentPayload(signal) {
+            if (boundOwner.ownerKind !== 'loop')
+                throw Error('publication_client_owner');
+            signal?.throwIfAborted();
+            const observed = ownerObservation(await call('publication.observeOwner', { ownerKind: boundOwner.ownerKind, ownerId: boundOwner.ownerId }, signal));
+            signal?.throwIfAborted();
+            if (observed.currentVerification !== 'valid' || observed.publication.status !== 'committed' || !observed.publication.current)
+                return Object.freeze({ observation: observed, payload: null });
+            const payload = await readPayload(observed, signal);
+            return Object.freeze({ observation: observed, payload });
+        },
         async prepareRequest(requestId, signal) { id(requestId); const result = challenge(await call('publication.prepareRequest', { ownerKind: boundOwner.ownerKind, ownerId: boundOwner.ownerId, requestSource: source, requestId }, signal)); pending.add(result); return result; },
         async lookupRequest(requestId, signal) { id(requestId); const raw = await call('publication.lookupRequest', { requestId }, signal), v = snapshot(raw, ['absent', 'not_prepared'].includes(raw?.state) ? ['state'] : ['state', 'challenge']); if (v.state === 'absent')
             return Object.freeze({ state: 'absent' }); if (v.state === 'not_prepared')

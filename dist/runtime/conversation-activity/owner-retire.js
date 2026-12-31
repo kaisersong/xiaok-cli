@@ -31,7 +31,8 @@ async function boundedTaskRead(read) {
         clearTimeout(timer);
     }
 }
-function defaults() {
+/** The real dependencies retireOutdatedOwner uses; exported so callers can wrap individual steps (e.g. with a deadline). */
+export function defaultOwnerRetirementDependencies() {
     return {
         readPendingTasks, platform: process.platform, currentPid: process.pid, currentUid: process.getuid?.(),
         readStatusFile: async (path) => JSON.parse(await readFile(path, 'utf8')),
@@ -64,7 +65,7 @@ function matchesCommand(command, configPath) {
 }
 /** Retire only an authenticated, independently verified owner; never its children. */
 export async function retireOutdatedOwner(dataRoot, status, dependencies = {}) {
-    const deps = { ...defaults(), ...dependencies };
+    const deps = { ...defaultOwnerRetirementDependencies(), ...dependencies };
     if (!['linux', 'darwin'].includes(deps.platform))
         return 'kept_unverified';
     const pid = status.pid;

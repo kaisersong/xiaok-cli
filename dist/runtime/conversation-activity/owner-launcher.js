@@ -1,8 +1,9 @@
-import { chmodPrivateActivityFile } from './storage-permissions.js';
+import { resolveNodeChildRuntime, nodeChildArgs } from '../node-child-runtime.js';
+import { chmodPrivateActivityFile, writePrivateActivityFile, ensurePrivateActivityFile } from './storage-permissions.js';
 import { ACTIVITY_STORAGE_NAMES } from './storage-permissions.js';
 import './owner-entry.js';
 import { spawn } from 'node:child_process';
-import { writeFileSync, renameSync, openSync, closeSync } from 'node:fs';
+import { renameSync, openSync, closeSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -46,6 +47,14 @@ export async function ensureConversationActivityOwner(config, options = {}) {
                 throw new Error('activity_owner_config_mismatch');
             if (status.ready === false)
                 throw new Error('activity_owner_initializing');
+            if (options.nativeSource && config.identity.kind === 'desktop' && status.nativeSourceProtocol === 1)
+                try {
+                    const connection = await client.authorizeNativeSource();
+                    client.assertNativeConnectionCurrent(connection);
+                }
+                catch (error) {
+                    options.onNativeSourceUnavailable?.(error);
+                }
             return client;
         }
         catch (error) {
@@ -62,15 +71,16 @@ export async function ensureConversationActivityOwner(config, options = {}) {
     }
     const configFile = join(address.dataRoot, ACTIVITY_STORAGE_NAMES.config);
     const temporary = `${configFile}.${randomUUID()}.tmp`;
-    writeFileSync(temporary, JSON.stringify(normalized), { mode: 0o600 });
-    chmodPrivateActivityFile(temporary);
+    writePrivateActivityFile(temporary, JSON.stringify(normalized), true);
     renameSync(temporary, configFile);
+    ensurePrivateActivityFile(join(address.dataRoot, ACTIVITY_STORAGE_NAMES.log));
     const logFile = openSync(join(address.dataRoot, ACTIVITY_STORAGE_NAMES.log), 'a', 0o600);
-    chmodPrivateActivityFile(join(address.dataRoot, ACTIVITY_STORAGE_NAMES.log));
     let child;
     try {
-        child = (options.spawn ?? spawn)(options.executable ?? process.execPath, [options.entryPath ?? fileURLToPath(new URL('./owner-entry.js', import.meta.url)), configFile], {
-            detached: true, stdio: ['ignore', logFile, logFile], windowsHide: true, env: { ...buildActivityOwnerEnv(process.env), ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
+        chmodPrivateActivityFile(join(address.dataRoot, ACTIVITY_STORAGE_NAMES.log));
+        const runtime = resolveNodeChildRuntime(buildActivityOwnerEnv(process.env));
+        child = (options.spawn ?? spawn)(options.executable ?? runtime.command, nodeChildArgs(runtime, [options.entryPath ?? fileURLToPath(new URL('./owner-entry.js', import.meta.url)), configFile]), {
+            detached: true, stdio: ['ignore', logFile, logFile], windowsHide: true, env: runtime.env,
         });
     }
     finally {

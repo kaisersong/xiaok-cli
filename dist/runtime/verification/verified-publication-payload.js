@@ -1,3 +1,4 @@
+import { ownDataJSONParse, ownDataObjectKeys, ownDataObjectFreeze, ownDataBufferPrototypeToString } from './application-native-intrinsics.js';
 import { assertIntentParentPublication, intentParentPublicationVector } from './intent-parent-publication.js';
 import { assertIntentApplicationArtifacts } from './intent-application-artifacts.js';
 import { createHash, randomUUID, createPublicKey, verify } from 'node:crypto';
@@ -11,6 +12,9 @@ function ownerKey(raw) { const value = JSON.parse(json(raw)); if (Object.keys(va
 /** Private installed-controller composition. References and read results confer no ACL.
  * The exact connection is shared with proof/outbox. No caller bytes are accepted.
  */
+// Keep capture-owned bytes out of later mutable global copy hooks.
+const publicationBufferConstructor = Buffer, publicationBufferFrom = Buffer.from, publicationBufferApply = Reflect.apply;
+function copyPublicationBytes(bytes) { return publicationBufferApply(publicationBufferFrom, publicationBufferConstructor, [bytes]); }
 export function createVerifiedPublicationPayloads(input) {
     const { database: db, getCurrentDependencies, assertCurrent } = input, exportEvidence = input.recipes.exportVerifiedArtifacts.bind(input.recipes);
     const inspectOwner = input.inspectOwner?.bind(input), assertPublicationTuplesCurrent = input.assertPublicationTuplesCurrent?.bind(input);
@@ -44,8 +48,29 @@ export function createVerifiedPublicationPayloads(input) {
             throw Error('publication_application_owner');
         return active;
     }
-    function assertApplicationPayload(payload, owner) {
-        const body = JSON.parse(payload.toString('utf8'));
+    // Only native JSON output enters this walk: acyclic own data, with no getters.
+    function freezeParsedPublicationData(value) {
+        if (value === null || typeof value !== 'object')
+            return;
+        let pending = { value, next: undefined };
+        while (pending) {
+            const current = pending.value;
+            pending = pending.next;
+            const record = current, keys = ownDataObjectKeys(record);
+            for (let index = 0; index < keys.length; index++) {
+                const child = record[keys[index]];
+                if (child !== null && typeof child === 'object')
+                    pending = { value: child, next: pending };
+            }
+            ownDataObjectFreeze(current);
+        }
+    }
+    function parsePublicationApplicationBody(payload) {
+        const body = ownDataJSONParse(ownDataBufferPrototypeToString(payload, 'utf8'));
+        freezeParsedPublicationData(body);
+        return body;
+    }
+    function assertApplicationBody(body, owner) {
         const applications = [{ owner, expected: json(body.application ?? null) }, ...body.evaluations.map((section) => ({
                 owner: section.kind === 'inherited' ? JSON.parse(ownerKey(section.originOwner)) : owner, expected: json(section.application ?? null),
             }))];
@@ -70,13 +95,14 @@ export function createVerifiedPublicationPayloads(input) {
         }
         return applications.filter((item, index) => applications.findIndex(other => ownerKey(other.owner) === ownerKey(item.owner)) === index);
     }
+    function assertApplicationPayload(payload, owner) { return assertApplicationBody(parsePublicationApplicationBody(payload), owner); }
     function parentVector(owner) { const active = application(owner); return active?.binding.kind === 'intent' ? intentParentPublicationVector(db, owner, active.binding) : '[]'; }
     function readRow(id, owner) { if (typeof id !== 'string' || id.length > 160)
         throw Error('publication_payload'); const r = db.prepare('SELECT * FROM verified_publication_payloads WHERE payload_id=?').get(id); if (!r)
         throw Error('publication_payload'); if (r.owner_key !== ownerKey(owner))
         throw Error('publication_owner'); if (hash(r.payload) !== r.payload_hash)
         throw Error('publication_payload_corrupt'); if (r.dependencies_json !== json(dependencies(owner)))
-        throw Error('publication_dependency'); const applications = assertApplicationPayload(r.payload, owner); return { ...r, applications }; }
+        throw Error('publication_dependency'); const parsedApplicationBody = parsePublicationApplicationBody(r.payload), applications = assertApplicationBody(parsedApplicationBody, owner); return { ...r, applications, parsedApplicationBody }; }
     const tokens = new WeakMap();
     function trust() { if (!proofAuthority)
         throw Error('publication_retention_authority'); return proofAuthority; }
@@ -206,7 +232,7 @@ export function createVerifiedPublicationPayloads(input) {
             for (const payload of relatedPayloads([dep.activeAttemptId])) {
                 if (hash(payload.payload) !== payload.payload_hash)
                     throw Error('publication_payload_corrupt');
-                const parsed = JSON.parse(payload.payload.toString());
+                const parsed = parsePublicationApplicationBody(payload.payload);
                 if (!Buffer.from(json(parsed)).equals(payload.payload) || !Array.isArray(parsed.evaluations))
                     throw Error('publication_payload_corrupt');
                 for (const section of parsed.evaluations) {
@@ -314,7 +340,7 @@ export function createVerifiedPublicationPayloads(input) {
         capture(payloadId, rawOwner) {
             const owner = JSON.parse(ownerKey(rawOwner));
             return transaction(() => {
-                const row = readRow(payloadId, owner), body = Buffer.from(row.payload), applications = row.applications;
+                const row = readRow(payloadId, owner), body = copyPublicationBytes(row.payload), applications = row.applications, parsedApplicationBody = row.parsedApplicationBody;
                 const expected = { ownerKey: row.owner_key, hash: row.payload_hash, dependencies: row.dependencies_json, length: body.length };
                 const assertCurrent = () => transaction(() => {
                     const actual = db.prepare('SELECT owner_key,payload_hash,dependencies_json,LENGTH(payload) byte_length FROM verified_publication_payloads WHERE payload_id=?').get(payloadId);
@@ -322,14 +348,14 @@ export function createVerifiedPublicationPayloads(input) {
                         throw Error('publication_payload_changed');
                     if (json(dependencies(owner)) !== expected.dependencies)
                         throw Error('publication_dependency');
-                    assertApplicationPayload(body, owner);
+                    assertApplicationBody(parsedApplicationBody, owner);
                     for (const item of applications)
                         if (json(application(item.owner)) !== item.expected)
                             throw Error('publication_application_changed');
                 }, () => parentVector(owner), () => parentVector(owner));
                 // Only detached copies leave this operation-local snapshot. A later disk
                 // change cannot substitute bytes already selected for this publication.
-                return Object.freeze({ readBytes: () => { assertCurrent(); return Buffer.from(body); }, assertCurrent });
+                return Object.freeze({ readBytes: () => { assertCurrent(); return copyPublicationBytes(body); }, assertCurrent });
             }, () => parentVector(owner), () => parentVector(owner));
         },
         read(payloadId, rawOwner) { const owner = JSON.parse(ownerKey(rawOwner)); return transaction(() => Buffer.from(readRow(payloadId, owner).payload), () => parentVector(owner), () => parentVector(owner)); },

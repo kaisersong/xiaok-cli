@@ -1,4 +1,4 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import type { BlobReservationProposal } from './blob-budget.js';
 export type BlobIssuerKind = 'material' | 'raw' | 'qualification-mounted' | 'qualification-probe' | 'transcript' | 'run' | 'artifact-batch';
 export interface BlobIssuerRecord {

@@ -33,15 +33,20 @@ export interface OrdinarySessionOwnershipRelease {
     now: number;
     hostContext: SessionExecutionContext;
 }
+export declare function readOriginalFileStoreSession(store: unknown, sessionId: string, context: object): StoredSessionSnapshot | null;
+export declare function readOriginalFileStoreAlias(store: unknown, holder: {
+    holderRoot: string;
+    holderId: string;
+}, context: object): {
+    binding: SessionAliasBinding;
+    snapshot: StoredSessionSnapshot;
+} | null;
+export declare function saveOriginalFileStoreSession(store: unknown, snapshot: StoredSessionSnapshot, context: object): Promise<void>;
 export declare class FileSessionStore implements SessionStore {
-    private readonly rootDir;
-    private readonly atomicWrite;
-    private readonly reader;
+    #private;
     constructor(rootDir?: string, atomicWrite?: AtomicWriteFile);
     /** User-only ordinary admission metadata; no all-writer/physical-close grant. */
     fenceKnownWriter(requestSource: 'user' | 'agent' | 'scheduler'): Promise<void>;
-    private assertKnownWriterAdmission;
-    private readonly commitNotifications;
     onCommit(listener: (snapshot: StoredSessionSnapshot) => void): () => void;
     createSessionId(): string;
     /** Rejects foreign root/source leases before any external recovery side effect. */
@@ -99,14 +104,10 @@ export declare class FileSessionStore implements SessionStore {
     recordIntentExecutionTerminal(raw: IntentExecutionTerminalInput & {
         lease: SessionExecutionLease;
     }): Promise<void>;
-    private observedMutation;
     save(snapshot: StoredSessionSnapshot, options?: {
         lease?: SessionExecutionLease;
     }): Promise<void>;
     compareAndSave(input: SessionCompareAndSave): Promise<SessionCommitReceipt>;
-    private mutationInProgress;
-    private commitSnapshot;
-    private commitSnapshotLocked;
     loadSessionAlias(holder: {
         holderRoot: string;
         holderId: string;
@@ -154,12 +155,9 @@ export declare class FileSessionStore implements SessionStore {
     }>;
     markSessionMigrated(input: SessionMigrationInput): Promise<SessionMigrationMarker>;
     private markSessionMigratedLocked;
-    private acquireWriterMutationLock;
-    private acquireMutationLock;
     /** Called under the root mutation lock shared by every save and deletion. */
     private assertNoSurvivingReferences;
     private deletionDirectory;
-    private readDeletionJournal;
     private writeDeletionJournal;
     loadLast(): Promise<StoredSessionSnapshot | null>;
     load(sessionId: string): Promise<StoredSessionSnapshot | null>;
@@ -170,9 +168,6 @@ export declare class FileSessionStore implements SessionStore {
     list(): Promise<SessionListEntry[]>;
     fork(sessionId: string): Promise<StoredSessionSnapshot>;
     private forkAccepted;
-    private readSnapshot;
-    private getFilePath;
-    private ensureRoot;
     private readSnapshots;
 }
 export declare function createFileSessionStore(rootDir?: string): FileSessionStore;

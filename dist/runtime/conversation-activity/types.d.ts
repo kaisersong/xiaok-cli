@@ -9,7 +9,7 @@ export interface ActivityOrigin {
     actorId: string;
 }
 export interface WorkEvent {
-    schemaVersion: 1;
+    schemaVersion: 1 | 2;
     eventId: string;
     source: ActivitySource;
     logicalSourceId: string;
@@ -26,6 +26,8 @@ export interface WorkEvent {
     summary?: string;
     evidenceRefs: string[];
     executionStarted?: boolean;
+    questionId?: string;
+    questionOwner?: import('../task-host/native-approval-owner.js').NativeApprovalOwnerMetadata;
 }
 export interface WorkBinding {
     operationId: string;
@@ -67,6 +69,18 @@ export interface ConversationActivity {
     kind: WorkKind | 'report' | 'diagnostic';
     at: number;
     projection: WorkProjection;
+}
+export interface ConversationWorkView {
+    watch: WorkWatch;
+    projection: WorkProjection;
+    /** Main's current Native adapter classification; display data, never authority. */
+    questionSourceKind?: 'codex_native_approval';
+    /** Optional while reading the original activity protocol. Never authority. */
+    presentation?: import('./attention-projector.js').WorkAttention;
+    attentionState?: {
+        presentationIncarnation: string;
+        dismissed: boolean;
+    };
 }
 export interface McpInputForm {
     inputId: string;

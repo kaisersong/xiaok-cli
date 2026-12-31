@@ -50,9 +50,9 @@ function isWithin(filePath, root) {
  * - 不在工作区内时，只有 allowOutsideCwd 才放行。
  * 已知限制：检查与实际读写之间存在时间窗口（TOCTOU），硬链接不在 realpath 的识别范围内。
  */
-export function assertWorkspacePath(filePath, cwd, mode, allowOutsideCwd = false, outsideGuard) {
-    const resolvedPath = resolve(filePath);
+export function assertWorkspacePath(filePath, cwd, mode, allowOutsideCwd = false, outsideGuard, relativeToWorkspace = false) {
     const workspaceRoot = resolve(cwd);
+    const resolvedPath = relativeToWorkspace ? resolve(workspaceRoot, filePath) : resolve(filePath);
     if (allowOutsideCwd && outsideGuard) {
         // 沙箱模式：路径（不论是否在工作区内）都交给守卫判定，允许清单和拒绝清单都生效
         const decision = outsideGuard(resolvedPath);

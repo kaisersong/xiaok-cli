@@ -1,3 +1,4 @@
+import { TOOL_SEARCH_RESULT_BYTES, TOOL_SEARCH_SELECTION_LIMIT } from './disclosure-budget.js';
 export function createToolSearchTool(registry) {
     return {
         permission: 'safe',
@@ -14,8 +15,13 @@ export function createToolSearchTool(registry) {
         },
         async execute(input) {
             const query = typeof input.query === 'string' ? input.query : '';
-            const tools = registry.searchTools(query);
-            return JSON.stringify(tools, null, 2);
+            const tools = registry.searchToolDiscoveries ? registry.searchToolDiscoveries(query).map(({ coreDefinition, metadata }) => metadata ? { ...coreDefinition, ...metadata } : coreDefinition) : registry.searchTools(query);
+            const serialized = JSON.stringify(tools, null, 2);
+            if ((!query.startsWith('select:') || tools.length <= TOOL_SEARCH_SELECTION_LIMIT)
+                && Buffer.byteLength(serialized) <= TOOL_SEARCH_RESULT_BYTES)
+                return serialized;
+            const matches = tools.slice(0, 20).map(({ name, description }) => ({ name, description: description.slice(0, 160) }));
+            return JSON.stringify({ matches, total: tools.length, hint: 'Use a narrower search or select:exact_tool_name. Select at most five tools.' });
         },
     };
 }

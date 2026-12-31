@@ -1,3 +1,6 @@
+import { LOOP_ASSISTANT_PRODUCT_TABLES } from './loop-assistant-product-source-schema.js';
+import { iterateCapturedSQLiteBudgetSources } from './captured-sqlite-budget.js';
+import { iterateCapturedSQLiteTimedActionSources } from './captured-sqlite-timed-actions.js';
 import { capturedGoalTaskKey } from './captured-goal-task-key.js';
 import { CapturedProfileSlots } from './captured-profile-slots.js';
 import { createHash } from 'node:crypto';
@@ -10,9 +13,10 @@ import { iterateCapturedSQLiteLoopSources } from './captured-sqlite-loops.js';
 import { iterateCapturedSQLiteGroupsSources } from './captured-sqlite-groups.js';
 import { iterateCapturedSQLiteArtifactWorkspaceSources } from './captured-sqlite-artifact-workspace.js';
 import { iterateCapturedSQLiteKSwarmStateSources } from './captured-sqlite-kswarm.js';
+import { iterateCapturedSQLiteBrokerRoomSources } from './captured-sqlite-broker-room.js';
 import { freezeCapturedData } from './captured-source-json.js';
 import { CapturedProfileRelations, profileRecord, profileKeys } from './captured-profile-relations.js';
-const SQLITE_FAMILIES = Object.freeze({ 'session-sqlite-v1': 'session', 'goal-sqlite-v1': 'goal', 'codex-native-sqlite-v1': 'codex', 'codex-routes-sqlite-v1': 'codex', 'loop-sqlite-v1': 'loop', 'multi-agent-groups-sqlite-v1': 'groups', 'artifact-workspace-sqlite-v1': 'artifact', 'kswarm-state-sqlite-v1': 'kswarm', 'writer-lock-sqlite-v1': 'writer-lock' });
+const SQLITE_FAMILIES = Object.freeze({ 'session-sqlite-v1': 'session', 'goal-sqlite-v1': 'goal', 'codex-native-sqlite-v1': 'codex', 'codex-routes-sqlite-v1': 'codex', 'loop-sqlite-v1': 'loop', 'multi-agent-groups-sqlite-v1': 'groups', 'artifact-workspace-sqlite-v1': 'artifact', 'kswarm-state-sqlite-v1': 'kswarm', 'writer-lock-sqlite-v1': 'writer-lock', 'timed-actions-sqlite-v1': 'timed', 'harness-budget-sqlite-v1': 'budget', 'broker-room-sqlite-v1': 'broker' });
 function fail() { throw Error('captured_profile_population'); }
 function rows(value) { if (!Array.isArray(value))
     fail(); return value; }
@@ -40,7 +44,7 @@ export async function* iterateCapturedProfileDeclarations(owner, token) {
         fail(); seen.add(id); }
     yield await frame({ kind: 'capture-start', sources: summaries });
     await check();
-    for (const family of ['file', 'session', 'goal', 'codex', 'loop', 'groups', 'artifact', 'kswarm', 'writer-lock']) {
+    for (const family of ['file', 'session', 'goal', 'codex', 'loop', 'groups', 'artifact', 'kswarm', 'writer-lock', 'timed', 'budget', 'broker']) {
         const expected = summaries.filter(s => s.family === family);
         if (!expected.length)
             continue;
@@ -140,7 +144,7 @@ export async function* iterateCapturedProfileDeclarations(owner, token) {
             }
         }
         else {
-            const iterator = family === 'loop' ? iterateCapturedSQLiteLoopSources(owner, token) : family === 'groups' ? iterateCapturedSQLiteGroupsSources(owner, token) : family === 'artifact' ? iterateCapturedSQLiteArtifactWorkspaceSources(owner, token) : iterateCapturedSQLiteKSwarmStateSources(owner, token);
+            const iterator = family === 'broker' ? iterateCapturedSQLiteBrokerRoomSources(owner, token) : family === 'budget' ? iterateCapturedSQLiteBudgetSources(owner, token) : family === 'loop' ? iterateCapturedSQLiteLoopSources(owner, token) : family === 'groups' ? iterateCapturedSQLiteGroupsSources(owner, token) : family === 'artifact' ? iterateCapturedSQLiteArtifactWorkspaceSources(owner, token) : family === 'timed' ? iterateCapturedSQLiteTimedActionSources(owner, token) : family === 'kswarm' ? iterateCapturedSQLiteKSwarmStateSources(owner, token) : fail();
             const started = new Set(), ended = new Set();
             let complete = false;
             try {
@@ -174,6 +178,12 @@ export async function* iterateCapturedProfileDeclarations(owner, token) {
                             ended.add(sourceId);
                         if (kind === 'row') {
                             const base = `${string(event.table)}[${string(event.rowid)}]`, at = (path) => ({ sourceId, path: base + '.' + path });
+                            if (family === 'loop' && [...LOOP_ASSISTANT_PRODUCT_TABLES, 'assistant_calendar_connection', 'assistant_calendar_generations', 'assistant_calendar_memory_settings', 'assistant_derived_run_markers', 'assistant_derived_lineage'].includes(string(event.table))) {
+                                const cells = profileRecord(event.cells);
+                                for (const name of Object.keys(cells))
+                                    if (profileRecord(cells[name]).type !== 'null')
+                                        relations.complex(cells[name], at(name));
+                            }
                             if (family === 'groups' || family === 'loop') {
                                 rows(event.references).forEach((v, i) => { const r = profileRecord(v); relations.ref(string(r.namespace), r.id, at(`references[${i}]`), { scope: r }); });
                                 if (family === 'groups') {
@@ -184,14 +194,36 @@ export async function* iterateCapturedProfileDeclarations(owner, token) {
                                     rows(event.embeddedTasks).forEach((v, i) => { const task = profileRecord(v); relations.task(task.declaration, sourceId, base + `.embeddedTasks[${i}].declaration`); relations.complex(task.completionObservation, at(`embeddedTasks[${i}].completionObservation`)); });
                             }
                             else {
-                                rows(event.references).forEach((v, i) => { const r = profileRecord(v), cell = profileRecord(r.value); if (r.referenceState === 'declared' && cell.type === 'text')
-                                    relations.ref(string(r.domain), cell.value, at(`references[${i}]`), { scope: r });
+                                rows(event.references).forEach((v, i) => { const r = profileRecord(v), cell = profileRecord(r.value); if (r.referenceState === 'declared' && cell.type === 'text') {
+                                    if (family === 'timed' && r.definition === true)
+                                        relations.define(string(r.domain), cell.value, at(`references[${i}]`));
+                                    else
+                                        relations.ref(string(r.domain), cell.value, at(`references[${i}]`), { scope: r, ...family === 'timed' && r.sameSource === true ? { exactSource: sourceId } : {} });
+                                }
                                 else
                                     relations.complex(r, at(`references[${i}]`)); });
-                                if (family === 'artifact') {
+                                if (family === 'budget' || family === 'broker') {
+                                    const record = profileRecord(event.record);
+                                    for (const name of Object.keys(record))
+                                        if (profileRecord(record[name]).type !== 'null')
+                                            relations.complex(record[name], at(name));
+                                }
+                                else if (family === 'timed') {
+                                    const record = profileRecord(event.record);
+                                    for (const name of ['trigger_json', 'executor_json', 'policy_json', 'decision_json', 'record_json', 'event_json'])
+                                        if (record[name] && profileRecord(record[name]).type !== 'null')
+                                            relations.complex(record[name], at(name));
+                                }
+                                else if (family === 'artifact') {
                                     const metadata = event.parsedMetadata;
                                     if (metadata !== null)
                                         relations.gap('unsupported-semantic', at('parsedMetadata'), metadata);
+                                }
+                                else if (family === 'kswarm') {
+                                    const record = profileRecord(event.record);
+                                    for (const name of Object.keys(record))
+                                        if (profileRecord(record[name]).type !== 'null')
+                                            relations.complex(record[name], at(name));
                                 }
                                 else if (profileRecord(event.record).state_json)
                                     relations.gap('unsupported-semantic', at('state_json'));

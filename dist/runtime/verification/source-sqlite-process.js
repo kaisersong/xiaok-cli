@@ -1,15 +1,19 @@
+import { openSqliteParsingCopy, isSqliteParsingCopyCleanupUnknown } from '../../utils/sqlite-parsing-copy.js';
+import { BROKER_ROOM_QUERIES, BROKER_ROOM_COLUMNS } from './broker-room-source-schema.js';
+import { BUDGET_SOURCE_QUERIES, BUDGET_SOURCE_COLUMNS } from './budget-source-queries.js';
+import { TIMED_ACTION_QUERIES, TIMED_ACTION_COLUMNS } from './timed-action-source-queries.js';
 import { KSWARM_STATE_QUERIES, KSWARM_STATE_COLUMNS } from './kswarm-state-source-schema.js';
 import { metadataSessionRelationManifest } from './metadata-session-relation-manifest.js';
 import { assertInstalledRootBrokerClient } from './root-broker-client.js';
 import { isWriterLockSourceName } from './writer-lock-source-name.js';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import Database from 'better-sqlite3';
 import { METADATA_SESSION_QUERIES } from './metadata-session-query-manifest.js';
 import { canonicalVerificationJson as json } from './protocol.js';
 import { ARTIFACT_WORKSPACE_QUERIES } from './artifact-workspace-source-schema.js';
 import { capturedSqliteEncoding, encodeCapturedSqliteCell } from './source-sqlite-cell.js';
 const captures = new WeakMap();
+const physicalObservations = new WeakMap();
 const owners = new WeakMap();
 function fields(value, keys) { if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).sort().join(',') !== keys.sort().join(','))
     throw Error('source_sqlite_protocol'); }
@@ -22,7 +26,7 @@ export async function startSqliteSourceCustody(input) {
     const { executable, uid, signal } = input;
     if (!Number.isSafeInteger(uid) || uid < 1 || input.sources.length < 1 || input.sources.length > 32)
         throw Error('source_sqlite_arguments');
-    const sources = input.sources.map(value => { fields(value, ['snapshotFormat', 'directory', 'database', 'sidecars']); if (!['session-sqlite-v1', 'loop-sqlite-v1', 'goal-sqlite-v1', 'writer-lock-sqlite-v1', 'codex-native-sqlite-v1', 'codex-routes-sqlite-v1', 'artifact-workspace-sqlite-v1', 'kswarm-state-sqlite-v1', 'multi-agent-groups-sqlite-v1'].includes(value.snapshotFormat))
+    const sources = input.sources.map(value => { fields(value, ['snapshotFormat', 'directory', 'database', 'sidecars']); if (!['session-sqlite-v1', 'loop-sqlite-v1', 'goal-sqlite-v1', 'writer-lock-sqlite-v1', 'codex-native-sqlite-v1', 'codex-routes-sqlite-v1', 'artifact-workspace-sqlite-v1', 'kswarm-state-sqlite-v1', 'multi-agent-groups-sqlite-v1', 'timed-actions-sqlite-v1', 'harness-budget-sqlite-v1', 'broker-room-sqlite-v1'].includes(value.snapshotFormat))
         throw Error('source_sqlite_format'); fields(value.directory, ['canonicalPath', 'device', 'inode']); fields(value.database, ['basename', 'device', 'inode']); fields(value.sidecars, ['journal', 'wal', 'shm']); for (const part of [value.directory.device, value.database.device])
         decimal(part); for (const part of [value.directory.inode, value.database.inode])
         decimal(part, true); for (const part of Object.values(value.sidecars)) {
@@ -41,7 +45,7 @@ export async function startSqliteSourceCustody(input) {
         throw Error('source_sqlite_arguments');
     signal.throwIfAborted();
     const child = spawn(executable, args, { cwd: '/', env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, stdio: 'pipe' });
-    let ended = false, closing = false, failure, buffer = Buffer.alloc(0), stderrBytes = 0, first, firstSeen = false, busy = false, closePromise;
+    let ended = false, closing = false, failure, buffer = Buffer.alloc(0), stderrBytes = 0, first, firstSeen = false, busy = false, physicalBusy = false, closePromise;
     let waiter;
     let resolveClosed;
     const closed = new Promise(resolve => { resolveClosed = resolve; });
@@ -119,6 +123,18 @@ export async function startSqliteSourceCustody(input) {
         failure ??= Error('source_sqlite_partial_frame'); for (const closeReader of readers)
         closeReader(); for (const bytes of retained)
         bytes.fill(0); retained.length = 0; })(); return closePromise; }
+    async function rejectAfterClose(error, fallback) {
+        poison(error instanceof Error ? error : Error(fallback));
+        try {
+            await close();
+        }
+        catch (cleanupError) {
+            throw new AggregateError([error, cleanupError], 'source_sqlite_close_unknown', { cause: error });
+        }
+        throw error;
+    }
+    function publicCurrent() { current(); if (physicalBusy)
+        throw Error('source_sqlite_physical_active'); }
     let header;
     function parseHeader(value) { fields(value, ['state', 'count', 'pid', 'nonce', 'snapshots']); if (value.state !== 'held' || value.count !== sources.length || value.pid !== child.pid || typeof value.nonce !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value.nonce) || !Array.isArray(value.snapshots) || value.snapshots.length !== sources.length)
         throw Error('source_sqlite_header'); value.snapshots.forEach((snapshot, index) => { fields(snapshot, ['index', 'pageSize', 'pageCount', 'physicalFiles']); if (!Array.isArray(snapshot.physicalFiles) || snapshot.physicalFiles.length < 1 || snapshot.physicalFiles.length > 4)
@@ -142,22 +158,85 @@ export async function startSqliteSourceCustody(input) {
         firstSeen = true;
     }
     catch (error) {
-        poison(error instanceof Error ? error : Error('source_sqlite_header'));
-        await close();
-        throw error;
+        return rejectAfterClose(error, 'source_sqlite_header');
     }
     async function check() { const answer = parseHeader(await receive('CHECK')); if (json(answer) !== json(header))
         throw Error('source_sqlite_changed'); current(); }
     let captured = false;
     const owner = Object.freeze({
+        /** A fresh observation of every original physical file, never retirement or
+         * evidence that a previous reviewed logical snapshot remains unchanged. */
+        async capturePhysicalFiles(maximumPhysicalBytes = 128 * 1024 ** 2) {
+            current();
+            if (arguments.length > 1 || !Number.isSafeInteger(maximumPhysicalBytes) || maximumPhysicalBytes < 0 || maximumPhysicalBytes > 128 * 1024 ** 2)
+                throw Error('source_sqlite_physical_limit');
+            if (busy || readers.size)
+                throw Error('source_sqlite_concurrent');
+            const expected = header.snapshots.flatMap(snapshot => snapshot.physicalFiles.map(file => ({ index: snapshot.index, ...file })));
+            if (expected.reduce((total, file) => total + BigInt(file.byteLength), 0n) > BigInt(maximumPhysicalBytes))
+                throw Error('source_sqlite_physical_limit');
+            busy = true;
+            physicalBusy = true;
+            try {
+                await check();
+                const start = await receive('RAW');
+                fields(start, ['state', 'nonce', 'count', 'files']);
+                if (start.state !== 'physical-start' || start.nonce !== header.nonce || start.count !== sources.length || json(start.files) !== json(expected))
+                    throw Error('source_sqlite_physical_manifest');
+                const facts = [];
+                for (const file of expected) {
+                    const begin = await receive('RAW-NEXT');
+                    fields(begin, ['state', 'nonce', 'index', 'suffix', 'device', 'inode', 'byteLength']);
+                    if (begin.state !== 'physical-file' || begin.nonce !== header.nonce || json({ index: begin.index, suffix: begin.suffix, device: begin.device, inode: begin.inode, byteLength: begin.byteLength }) !== json(file))
+                        throw Error('source_sqlite_physical_file');
+                    const length = Number(file.byteLength), hash = createHash('sha256');
+                    let offset = 0;
+                    while (offset < length) {
+                        const chunk = await receive('RAW-NEXT');
+                        fields(chunk, ['state', 'nonce', 'index', 'suffix', 'offset', 'bytes']);
+                        if (chunk.state !== 'physical-chunk' || chunk.nonce !== header.nonce || chunk.index !== file.index || chunk.suffix !== file.suffix || chunk.offset !== offset || typeof chunk.bytes !== 'string' || chunk.bytes.length < 2 || chunk.bytes.length > 65536 * 2 || chunk.bytes.length % 2 || !/^[a-f0-9]+$/.test(chunk.bytes))
+                            throw Error('source_sqlite_physical_chunk');
+                        const bytes = Buffer.from(chunk.bytes, 'hex');
+                        try {
+                            if (bytes.length > length - offset)
+                                throw Error('source_sqlite_physical_chunk');
+                            hash.update(bytes);
+                            offset += bytes.length;
+                        }
+                        finally {
+                            bytes.fill(0);
+                        }
+                    }
+                    const end = await receive('RAW-NEXT');
+                    fields(end, ['state', 'nonce', 'index', 'suffix', 'byteLength']);
+                    if (end.state !== 'physical-file-complete' || end.nonce !== header.nonce || end.index !== file.index || end.suffix !== file.suffix || end.byteLength !== file.byteLength)
+                        throw Error('source_sqlite_physical_incomplete');
+                    facts.push(Object.freeze({ ...file, sha256: hash.digest('hex') }));
+                }
+                const end = await receive('RAW-NEXT');
+                fields(end, ['state', 'nonce', 'count', 'fileCount']);
+                if (end.state !== 'physical-complete' || end.nonce !== header.nonce || end.count !== sources.length || end.fileCount !== expected.length)
+                    throw Error('source_sqlite_physical_incomplete');
+                await check();
+                current();
+                const token = Object.freeze({});
+                physicalObservations.set(token, { owner, facts: Object.freeze(facts) });
+                return token;
+            }
+            catch (error) {
+                return rejectAfterClose(error, 'source_sqlite_physical_capture');
+            }
+            finally {
+                busy = false;
+                physicalBusy = false;
+            }
+        },
         async checkCurrent() { current(); if (busy)
             throw Error('source_sqlite_concurrent'); busy = true; try {
             await check();
         }
         catch (error) {
-            poison(error instanceof Error ? error : Error('source_sqlite_changed'));
-            await close();
-            throw error;
+            return rejectAfterClose(error, 'source_sqlite_changed');
         }
         finally {
             busy = false;
@@ -199,20 +278,29 @@ export async function startSqliteSourceCustody(input) {
             return token;
         }
         catch (error) {
-            poison(error instanceof Error ? error : Error('source_sqlite_capture'));
-            await close();
-            throw error;
+            return rejectAfterClose(error, 'source_sqlite_capture');
         }
         finally {
             busy = false;
         } },
         close,
     });
-    owners.set(owner, { current, readers });
+    owners.set(owner, { current: publicCurrent, readers });
     return owner;
 }
 export function readSqliteSourceCapture(owner, token) { const entry = owners.get(owner), capture = captures.get(token); if (!entry || !capture || capture.owner !== owner)
     throw Error('source_sqlite_capture_brand'); entry.current(); return capture.facts; }
+/** Immutable observed hashes only; a later physical action requires a new
+ * actual observation and its separate native authorization/currentness gate. */
+export function readSqliteSourcePhysicalFiles(owner, token) {
+    if (arguments.length !== 2)
+        throw Error('source_sqlite_physical_arguments');
+    const entry = owners.get(owner), observation = physicalObservations.get(token);
+    if (!entry || !observation || observation.owner !== owner)
+        throw Error('source_sqlite_physical_brand');
+    entry.current();
+    return observation.facts;
+}
 /** Opens a parsing representation only. The captured hash always describes the
  * original pager bytes; changing WAL header flags here neither changes those
  * bytes nor creates a reviewed source identity. No database handle escapes. */
@@ -230,13 +318,14 @@ function openSnapshot(owner, token, index, integrityCopy = false) {
         throw Error('source_sqlite_header');
     const bytes = Buffer.from(original);
     bytes[18] = bytes[19] = 1;
-    let database;
+    let database, parsing;
     try {
-        database = new Database(bytes, { readonly: !integrityCopy });
+        parsing = openSqliteParsingCopy(bytes, !integrityCopy);
+        database = parsing.database;
         database.pragma(integrityCopy ? 'query_only=OFF' : 'query_only=ON');
         database.pragma('trusted_schema=OFF');
         database.pragma('temp_store=MEMORY');
-        if (database.readonly === integrityCopy || !database.memory || database.pragma('page_count', { simple: true }) !== fact.pageCount || database.pragma('page_size', { simple: true }) !== fact.pageSize)
+        if (database.readonly === integrityCopy || database.memory || database.pragma('page_count', { simple: true }) !== fact.pageCount || database.pragma('page_size', { simple: true }) !== fact.pageSize)
             throw Error('source_sqlite_snapshot');
         const readers = owners.get(owner).readers;
         let closed = false, closeFailure;
@@ -252,8 +341,7 @@ function openSnapshot(owner, token, index, integrityCopy = false) {
             catch (error) {
                 errors.push(error);
             } iterators.clear(); try {
-            if (database.open)
-                database.close();
+            parsing.close();
         }
         catch (error) {
             errors.push(error);
@@ -275,9 +363,12 @@ function openSnapshot(owner, token, index, integrityCopy = false) {
             } } };
     }
     catch (error) {
+        if (isSqliteParsingCopyCleanupUnknown(error)) {
+            owners.get(owner).readers.add(() => { throw error; });
+            throw error;
+        }
         try {
-            if (database?.open)
-                database.close();
+            parsing?.close();
         }
         catch (cleanup) {
             const failure = new AggregateError([error, cleanup], 'source_sqlite_reader_close');
@@ -324,7 +415,7 @@ function assertSnapshotIntegrity(snapshot) {
 }
 export function assertSqliteSourceIntegrity(owner, token, index) {
     const facts = readSqliteSourceCapture(owner, token);
-    if (!Number.isSafeInteger(index) || index < 0 || !facts[index] || !['codex-native-sqlite-v1', 'codex-routes-sqlite-v1', 'artifact-workspace-sqlite-v1', 'kswarm-state-sqlite-v1'].includes(facts[index].source.snapshotFormat))
+    if (!Number.isSafeInteger(index) || index < 0 || !facts[index] || !['codex-native-sqlite-v1', 'codex-routes-sqlite-v1', 'artifact-workspace-sqlite-v1', 'kswarm-state-sqlite-v1', 'timed-actions-sqlite-v1', 'harness-budget-sqlite-v1', 'broker-room-sqlite-v1'].includes(facts[index].source.snapshotFormat))
         throw Error('source_sqlite_query_format');
     const snapshot = openSnapshot(owner, token, index);
     try {
@@ -339,20 +430,35 @@ export function assertSqliteSourceIntegrity(owner, token, index) {
 export function* readSqliteSourceLosslessRows(owner, token, index, queryId) {
     if (typeof queryId !== 'string')
         throw Error('source_sqlite_query');
-    const isKSwarm = Object.hasOwn(KSWARM_STATE_QUERIES, queryId);
-    if (!isKSwarm && !Object.hasOwn(ARTIFACT_WORKSPACE_QUERIES, queryId))
+    const isBroker = Object.hasOwn(BROKER_ROOM_QUERIES, queryId), isKSwarm = Object.hasOwn(KSWARM_STATE_QUERIES, queryId), isTimed = Object.hasOwn(TIMED_ACTION_QUERIES, queryId), isBudget = Object.hasOwn(BUDGET_SOURCE_QUERIES, queryId);
+    if (!isBroker && !isKSwarm && !isTimed && !isBudget && !Object.hasOwn(ARTIFACT_WORKSPACE_QUERIES, queryId))
         throw Error('source_sqlite_query');
-    const facts = readSqliteSourceCapture(owner, token), format = isKSwarm ? 'kswarm-state-sqlite-v1' : 'artifact-workspace-sqlite-v1';
+    const facts = readSqliteSourceCapture(owner, token), format = isBroker ? 'broker-room-sqlite-v1' : isBudget ? 'harness-budget-sqlite-v1' : isKSwarm ? 'kswarm-state-sqlite-v1' : isTimed ? 'timed-actions-sqlite-v1' : 'artifact-workspace-sqlite-v1';
     if (!Number.isSafeInteger(index) || index < 0 || facts[index]?.source.snapshotFormat !== format)
         throw Error('source_sqlite_query_format');
-    const query = isKSwarm ? KSWARM_STATE_QUERIES[queryId] : ARTIFACT_WORKSPACE_QUERIES[queryId], quote = (name) => '"' + name.replaceAll('"', '""') + '"', snapshot = openSnapshot(owner, token, index);
+    const query = isBroker ? BROKER_ROOM_QUERIES[queryId] : isBudget ? BUDGET_SOURCE_QUERIES[queryId] : isKSwarm ? KSWARM_STATE_QUERIES[queryId] : isTimed ? TIMED_ACTION_QUERIES[queryId] : ARTIFACT_WORKSPACE_QUERIES[queryId], quote = (name) => '"' + name.replaceAll('"', '""') + '"', snapshot = openSnapshot(owner, token, index);
     try {
         const definition = snapshot.database.prepare('SELECT type,sql FROM sqlite_master WHERE name=?').get(query.table);
         if (!definition || definition.type !== 'table' || typeof definition.sql !== 'string' || !/^CREATE\s+TABLE\b/i.test(definition.sql) || /WITHOUT\s+ROWID/i.test(definition.sql))
             throw Error('source_sqlite_query_table');
         const columns = snapshot.database.prepare('PRAGMA table_xinfo(' + quote(query.table) + ')').all();
-        if (columns.length !== query.columns.length || columns.some((c, i) => c.name !== query.columns[i] || c.hidden !== 0))
+        if (columns.length !== query.columns.length || columns.some((c, i) => isTimed ? !query.columns.includes(c.name) || c.hidden !== 0 : c.name !== query.columns[i] || c.hidden !== 0) || isTimed && new Set(columns.map(c => c.name)).size !== columns.length)
             throw Error('source_sqlite_query_columns');
+        if (isTimed) {
+            const expected = TIMED_ACTION_COLUMNS[query.table];
+            if (columns.some(c => { const want = expected.find(w => w.name === c.name), actual = c; return !want || Object.keys(actual).length !== Object.keys(want).length + 1 || Object.entries(want).some(([key, value]) => actual[key] !== value); }))
+                throw Error('source_sqlite_query_columns');
+        }
+        if (isBudget) {
+            const expected = BUDGET_SOURCE_COLUMNS[queryId].columns;
+            if (columns.some((c, i) => { const actual = c, want = expected[i]; return Object.keys(actual).length !== Object.keys(want).length + 1 || Object.entries(want).some(([key, value]) => actual[key] !== value); }))
+                throw Error('source_sqlite_query_columns');
+        }
+        if (isBroker) {
+            const expected = BROKER_ROOM_COLUMNS[query.table];
+            if (columns.some((c, i) => { const actual = c, want = expected[i]; return Object.keys(actual).length !== Object.keys(want).length || Object.entries(want).some(([key, value]) => actual[key] !== value); }))
+                throw Error('source_sqlite_query_columns');
+        }
         if (isKSwarm) {
             const expected = KSWARM_STATE_COLUMNS[queryId];
             if (columns.some((c, i) => { const actual = c, want = expected[i]; return Object.keys(actual).length !== Object.keys(want).length || Object.entries(want).some(([key, value]) => actual[key] !== value); }))

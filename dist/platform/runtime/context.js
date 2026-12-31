@@ -501,7 +501,7 @@ function buildConflictHealthEntry(conflict) {
     };
 }
 function collectLspSeedDocuments(cwd) {
-    const candidates = ['src/index.ts', 'src/commands/chat.ts', 'src/commands/yzj.ts', 'tsconfig.json']
+    const candidates = ['src/index.ts', 'src/commands/chat.ts', 'tsconfig.json']
         .map((relativePath) => join(cwd, relativePath));
     const docs = [];
     for (const filePath of candidates) {

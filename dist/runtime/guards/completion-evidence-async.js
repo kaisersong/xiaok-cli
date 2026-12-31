@@ -1,7 +1,6 @@
 import { observeInstalledCompletion } from '../verification/installed-completion-observation.js';
-import { access, open, stat, realpath, lstat } from 'node:fs/promises';
-import { validateArtifactBytes } from '../../quality/artifact-structure.js';
-import { completionEvidenceFlow } from './completion-evidence.js';
+import { executeOriginalCompletionFileEffect } from './original-completion-file-io.js';
+import { completionEvidenceFlow, } from './completion-evidence.js';
 export function throwEvidenceAbort(signal) {
     if (signal.aborted)
         throw signal.reason ?? new DOMException('Aborted', 'AbortError');
@@ -35,50 +34,19 @@ export async function validateCompletionEvidenceAsync(input, options) {
 }
 async function executeEffect(effect, options) {
     switch (effect.kind) {
-        case 'current-completion': return raw(observeInstalledCompletion(effect.owner, options.signal), options);
+        case 'current-completion':
+            return raw(observeInstalledCompletion(effect.owner, options.signal), options);
+        case 'lstat': {
+            const symbolic = await executeOriginalCompletionFileEffect(effect, options);
+            return { isSymbolicLink: () => symbolic === true };
+        }
         case 'exists':
-            try {
-                await raw(access(effect.path), options);
-                return true;
-            }
-            catch {
-                assertEvidenceActive(options);
-                return false;
-            }
-        case 'realpath': return raw(realpath(effect.path), options);
-        case 'lstat': return raw(lstat(effect.path), options);
-        case 'structure': return validateStructureAsync(effect.path, effect.structuralKind, options);
+        case 'realpath':
+        case 'structure':
+            return executeOriginalCompletionFileEffect(effect, options);
     }
 }
 function raw(promise, options) {
     options.trackPending(promise);
     return promise;
-}
-async function validateStructureAsync(path, kind, options) {
-    try {
-        assertEvidenceActive(options);
-        // Await the original open even after abort: a late FileHandle must be closed.
-        const handle = await raw(open(path, 'r'), options);
-        try {
-            assertEvidenceActive(options);
-            let readLength = 5;
-            if (kind === 'pptx') {
-                const info = await raw(stat(path), options);
-                assertEvidenceActive(options);
-                readLength = Math.min(65536, info.size);
-            }
-            const buffer = Buffer.alloc(readLength);
-            const { bytesRead } = await raw(handle.read(buffer, 0, readLength, 0), options);
-            assertEvidenceActive(options);
-            return validateArtifactBytes(kind, buffer, bytesRead);
-        }
-        finally {
-            // No abort wrapper, no early release: close is itself a tracked raw effect.
-            await raw(handle.close(), options);
-        }
-    }
-    catch {
-        assertEvidenceActive(options);
-        return { ok: true }; // Preserve the synchronous structural check's fail-open.
-    }
 }

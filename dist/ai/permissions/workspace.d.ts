@@ -20,4 +20,4 @@ export declare function resolveRealPath(filePath: string, hops?: number): string
  * - 不在工作区内时，只有 allowOutsideCwd 才放行。
  * 已知限制：检查与实际读写之间存在时间窗口（TOCTOU），硬链接不在 realpath 的识别范围内。
  */
-export declare function assertWorkspacePath(filePath: string, cwd: string, mode: 'read' | 'write', allowOutsideCwd?: boolean, outsideGuard?: OutsideWorkspaceGuard): string;
+export declare function assertWorkspacePath(filePath: string, cwd: string, mode: 'read' | 'write', allowOutsideCwd?: boolean, outsideGuard?: OutsideWorkspaceGuard, relativeToWorkspace?: boolean): string;

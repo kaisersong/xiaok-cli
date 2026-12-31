@@ -1,4 +1,5 @@
-import type { Database } from 'better-sqlite3';
+import { type MainRootFamilyEnrollmentPorts } from './main-root-family-enrollment-authority.js';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { createCompletionBoundary, type CompletionKernelPeer } from './completion-boundary.js';
 import { createOwnerEnrollmentAuthority } from './owner-enrollment-authority.js';
 import { createIndependentVerifierRecipes, type RecipeBinding } from './independent-recipes.js';
@@ -16,7 +17,9 @@ export declare function createVerificationCompletionComposition(input: {
     database: Database;
     authorityId: string;
     authority: Omit<BoundaryOptions['authority'], 'assertVerifiedPayload'>;
-    enrollment: Pick<EnrollmentOptions, 'resolvePrincipal' | 'approve' | 'profilePublication' | 'kswarmCapability'>;
+    enrollment: Pick<EnrollmentOptions, 'resolvePrincipal' | 'approve' | 'profilePublication' | 'kswarmCapability'> & {
+        mainRootFamily?: MainRootFamilyEnrollmentPorts;
+    };
     recipePorts: Pick<RecipeOptions, 'assertCurrent' | 'readArtifact' | 'runBlackbox' | 'readFailedRun' | 'assertFailedRunComplete'>;
 }): Readonly<{
     public: Readonly<{
@@ -264,7 +267,7 @@ export declare function createVerificationCompletionComposition(input: {
                 obligationSetRevision: number;
                 obligationSetHash: string;
                 obligationCount: number;
-                currentVerification: "unavailable" | "valid" | "needs_revalidation";
+                currentVerification: "valid" | "unavailable" | "needs_revalidation";
             }> | undefined;
             getCurrentDependencies(owner: import("./proof-authority.js").VerificationOwner): import("./protocol.js").VerificationDependency[];
             prepareSettlement(raw: import("./protocol.js").VerificationTuple, context: import("./proof-authority.js").VerificationMutationContext): void;
@@ -437,13 +440,13 @@ export declare function createVerificationCompletionComposition(input: {
                 byteLength: number;
             }>;
             capture(payloadId: string, rawOwner: import("./proof-authority.js").VerificationOwner): Readonly<{
-                readBytes: () => Buffer<ArrayBuffer>;
+                readBytes: () => Buffer<ArrayBufferLike>;
                 assertCurrent: () => void;
             }>;
             read(payloadId: string, rawOwner: import("./proof-authority.js").VerificationOwner): Buffer;
             assertTuple(raw: import("./protocol.js").VerificationTuple): void;
         }>, "close">;
     }>;
-    close(): void;
+    close(): Promise<void> | undefined;
 }>;
 export {};

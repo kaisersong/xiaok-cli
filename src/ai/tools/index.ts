@@ -36,7 +36,6 @@ import { webSearchTool } from './web-search.js';
 import { installSkillTool } from './install-skill.js';
 import { uninstallSkillTool } from './uninstall-skill.js';
 import { validateSkillTool } from './validate-skill.js';
-import { createRenderUiTool } from './render-ui.js';
 import {createKimJudgeTool} from './kim-judge.js';
 import {createKimStatusTool} from './kim-status.js';
 import { sanitizeToolOutput } from '../../shared/stream-safety/redact.js';
@@ -105,7 +104,6 @@ export function buildToolList(
     installSkillTool,
     uninstallSkillTool,
     validateSkillTool,
-    createRenderUiTool(workspace),
     createKimJudgeTool(),
     createKimStatusTool(),
     ...extraTools,

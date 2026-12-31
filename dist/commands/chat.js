@@ -1,7 +1,12 @@
+import { isKimiCodingRuntimeModel } from '../ai/providers/kimi-models.js';
+import { formatModelRecoveryNotice } from './chat-model-recovery.js';
+import { sanitizeModelFailure } from '../ai/runtime/model-failure.js';
+import { inspectProfileAccountHome, ProfileAccountHomeError } from '../runtime/verification/profile-account-home.js';
+import { getUiCopy } from '../ui/locale.js';
 import { readNativeLookupRows, readNativeJournalLength, readNativeLookupSubjects, readIntentText } from '../runtime/intent-delegation/chat-intent-data.js';
+import { waitForTerminalCursorReport } from '../ui/terminal-cursor.js';
 import { confirmChatPermission } from './chat-permission.js';
 import { getResumeHistoryMessages } from '../ui/resume-history.js';
-import { normalizeAllowedSenders, SENDER_ALLOWLIST_MIGRATION } from '../channels/sender-allowlist.js';
 import { parseIntentReceiverCommand, intentReceiverHelp } from './chat-intent-receiver.js';
 import { createIntentReceiverPublicationHost } from '../runtime/intent-delegation/receiver-publication-host.js';
 import { parseIntentVerificationCommand, readIntentVerificationSelectionFile, intentVerificationHelp } from './chat-intent-verification.js';
@@ -37,6 +42,7 @@ import { resolveRuntimeModelBinding } from '../ai/providers/control-plane.js';
 import { parseObservationPolicyFile, prepareObservationConfig, createProductObservationOwner, describeProductObservationPolicy } from '../runtime/sol-pi/product-bootstrap.js';
 import { createProductObservationSubagentTool } from '../runtime/sol-pi/product-subagent-tool.js';
 import { DEFAULT_INTENT_BOUNDARY_CONFIG } from '../types.js';
+import { loadRuntimeConfig, createRuntimeAdapter } from '../utils/runtime-config.js';
 import { getConfigDir, loadConfig, saveConfig } from '../utils/config.js';
 import { isPermissionMode, loadLastPermissionMode, saveLastPermissionMode, resolveInitialPermissionMode } from './chat-permission-mode.js';
 import { loadCredentials } from '../auth/token-store.js';
@@ -55,6 +61,7 @@ import { attachCliConversationActivitiesWithinBudget, createActivityStartupNotic
 import { PromptBuilder } from '../ai/prompts/builder.js';
 import { createMemoryStoreAsync } from '../ai/memory/store.js';
 import { createLLMFromAdapter } from '../ai/memory/layered-store.js';
+import { prewarmSegmentation } from '../ai/memory/segment.js';
 import { createRuntimeHooks } from '../runtime/hooks.js';
 import { createHooksRunner, isEmptyConfiguredHooksRunner } from '../runtime/hooks-runner.js';
 import { createIntentBoundaryResolver } from '../ai/intent-delegation/boundary-resolver.js';
@@ -81,6 +88,9 @@ import { createStrictSkillAdherenceFlow } from './chat/skill-adherence-flow.js';
 import { endStreamingPhaseForInterruptInOrder, ensureStreamingPhaseInOrder, renderFooterChromeInOrder, } from './chat/terminal-streaming-boundary.js';
 import { MarkdownRenderer } from '../ui/markdown.js';
 import { StatusBar } from '../ui/statusbar.js';
+import { runStatuslineCommand } from './chat-statusline.js';
+import { selectStatuslineFields } from '../ui/statusline-selector.js';
+import { formatVersionInfo } from '../utils/version-info.js';
 import { ScrollRegionManager } from '../ui/scroll-region.js';
 import { TuiRuntimeState } from '../ui/tui/runtime-state.js';
 import { renderWelcomeScreen, renderInputSeparator, dim, boldCyan, yellow, formatProgressNote, formatSubmittedInput, formatToolActivity, formatHistoryBlock } from '../ui/render.js';
@@ -103,7 +113,7 @@ import { buildChatHelpText } from './registry.js';
 import { createPlatformRuntimeContext } from '../platform/runtime/context.js';
 import { createPlatformRegistryFactory } from '../platform/runtime/registry-factory.js';
 import { extractSandboxAllowedPaths } from '../platform/sandbox/policy.js';
-import { FileTranscriptLogger } from '../ui/transcript.js';
+import { FileTranscriptLogger, TranscriptStorageError } from '../ui/transcript.js';
 import { TranscriptBuffer, recordToolObservation } from '../ui/transcript-buffer.js';
 import { openTranscriptPager, spawnPagerProcess } from '../ui/transcript-pager.js';
 import { detectImageProtocol, readImageDimensions, renderInlineImageBlock, formatImageFallbackLine } from '../ui/image-renderer.js';
@@ -124,11 +134,6 @@ import { cloneSessionSkillEvalState, createEmptySessionSkillEvalState, inferDeli
 import { consumeFreshContextHandoff, hasPendingFreshContextHandoff, resolveOwnedActiveIntent, } from '../runtime/intent-delegation/handoff.js';
 import { wireIntentDelegationToRuntimeSync } from '../runtime/intent-delegation/runtime-sync.js';
 import { assertSessionWriteOwnership, markSessionOwned, resumeSessionOwnership, takeoverSessionOwnership, } from '../runtime/intent-delegation/ownership.js';
-import { EmbeddedYZJChannel } from '../channels/embedded-yzj.js';
-import { selectYZJChannel } from '../ui/channel-selector.js';
-import { resolveYZJConfig } from '../channels/yzj.js';
-import { YZJTransport } from '../channels/yzj-transport.js';
-import { InMemoryApprovalStore } from '../channels/approval-store.js';
 import { isOfficialKimiK3OpenAIEndpoint, resolveModelRuntimeOptions, } from '../ai/providers/model-runtime-options.js';
 import { getProviderProfile, listProviderProfiles } from '../ai/providers/registry.js';
 import { resolveProviderApiKey } from '../ai/providers/auth-resolver.js';
@@ -356,6 +361,18 @@ async function runChat(initialInput, opts) {
         }
         return finalization;
     };
+    const finalizeChatWithDiagnostics = async () => {
+        try {
+            await finalizeChat();
+        }
+        catch (error) {
+            try {
+                log.warn('chat finalization unconfirmed', { failureMessages: describeChatFinalizationFailures(error) });
+            }
+            catch { }
+            throw error;
+        }
+    };
     let signalExit;
     let finishTerminal = () => { };
     let writeSignalExitNotice = async () => { };
@@ -425,19 +442,25 @@ async function runChat(initialInput, opts) {
         }
         // 加载配置和凭据
         log.info('chat started', { initialInput: initialInput?.slice(0, 80) });
-        let config = await loadConfig();
+        let runtimeConfig = opts.observationPolicy ? undefined : loadRuntimeConfig();
+        let config = runtimeConfig?.config ?? await loadConfig();
         if (observationPolicy)
             config = prepareObservationConfig(config, observationPolicy);
         let adapter;
         setCrashContext({ startupPhase: 'adapter' });
         try {
-            const bootstrap = observationPolicy ? { config, adapter: createAdapter(config) } : await createChatAdapterWithLoginBootstrap(config, {
+            const bootstrap = observationPolicy ? { config, adapter: createAdapter(config) } : runtimeConfig && (runtimeConfig.hasModelCredentials || runtimeConfig.hasCredentials && Boolean(resolveRuntimeModelBinding(config, undefined, false).apiKey)) ? { config, adapter: createRuntimeAdapter(runtimeConfig) } : await createChatAdapterWithLoginBootstrap(config, {
                 interactive: isTTY(),
                 hasInitialInput: initialInput !== undefined,
                 cancellation: { signal: bootstrapAbort.signal, onInterrupt: dispatchInterrupt, trackWrite: work => { trackOwnedWrite(work); } },
             });
             config = bootstrap.config;
             adapter = bootstrap.adapter;
+            if (runtimeConfig && bootstrap.config !== runtimeConfig.config) {
+                runtimeConfig = loadRuntimeConfig();
+                config = runtimeConfig.config;
+                adapter = createRuntimeAdapter(runtimeConfig);
+            }
         }
         catch (e) {
             if (e !== finalizationReason)
@@ -457,7 +480,7 @@ async function runChat(initialInput, opts) {
         memoryStore.setLLMFn?.(createLLMFromAdapter(adapter));
         setCrashContext({ startupPhase: 'credentials' });
         const creds = await loadCredentials();
-        const devApp = await getDevAppIdentity();
+        const devApp = runtimeConfig ? null : await getDevAppIdentity();
         const cwd = process.cwd();
         const builtinCommands = ['chat', 'doctor', 'init', 'review', 'pr', 'commit', 'settings', 'context'];
         setCrashContext({ startupPhase: 'platform' });
@@ -470,6 +493,42 @@ async function runChat(initialInput, opts) {
             ? resolveCompoundHostStorage({ configRoot: getConfigDir() }) : undefined;
         const sessionStoreRoot = compoundStorage?.canonicalRoot ?? getConfigDir('sessions');
         const sessionStore = createFileSessionStore(sessionStoreRoot);
+        // Unexpected resolver errors keep the previous behaviour: surface at the first save.
+        let profileInspection;
+        try {
+            profileInspection = inspectProfileAccountHome();
+        }
+        catch {
+            profileInspection = { ok: true };
+        }
+        let sessionPersistenceDisabled = !profileInspection.ok;
+        let sessionStorageNotice = profileInspection.ok ? undefined : getUiCopy().sessionStorageDisabled(profileInspection.path, profileInspection.reason);
+        const flushPrintStorageNotice = () => {
+            if (opts.print && sessionStorageNotice) {
+                process.stderr.write(sessionStorageNotice + '\n');
+                sessionStorageNotice = undefined;
+            }
+        };
+        flushPrintStorageNotice();
+        const disableSessionPersistence = (error) => {
+            if (!sessionPersistenceDisabled)
+                sessionStorageNotice = getUiCopy().sessionStorageDisabled(error.path, error.reason);
+            sessionPersistenceDisabled = true;
+            flushPrintStorageNotice();
+        };
+        const saveSession = sessionStore.save.bind(sessionStore);
+        sessionStore.save = async (...args) => {
+            if (sessionPersistenceDisabled)
+                return;
+            try {
+                await saveSession(...args);
+            }
+            catch (error) {
+                if (!(error instanceof ProfileAccountHomeError))
+                    throw error;
+                disableSessionPersistence(error);
+            }
+        };
         const intentLedgerStore = new SessionIntentDelegationStore(sessionStore);
         const skillEvalStore = new SessionSkillEvalStore(sessionStore, { withMutationLease: async (targetSession, work) => {
                 if (targetSession !== sessionId)
@@ -525,9 +584,6 @@ async function runChat(initialInput, opts) {
             assertKimiK3TargetResumeSupported(resolveRegisteredStrictKimiK3Profile(adapter) !== undefined, forkSource);
             persistedSession = await sessionStore.fork(opts.forkSession);
         }
-        if (persistedSession) {
-            assertKimiK3TargetResumeSupported(resolveRegisteredStrictKimiK3Profile(adapter) !== undefined, persistedSession);
-        }
         const sessionId = persistedSession?.sessionId ?? sessionStore.createSessionId();
         const sessionCreatedAt = persistedSession?.createdAt ?? Date.now();
         const forkedFromSessionId = persistedSession?.forkedFromSessionId;
@@ -538,7 +594,17 @@ async function runChat(initialInput, opts) {
             ? 'fork'
             : (opts.takeover ? 'takeover' : (opts.continue || opts.resume ? 'resume' : 'new'));
         setCrashContext({ startupPhase: 'transcript' });
-        const transcriptLogger = await FileTranscriptLogger.open(sessionId);
+        let transcriptLogger;
+        try {
+            transcriptLogger = await FileTranscriptLogger.open(sessionId);
+        }
+        catch (error) {
+            if (!(error instanceof TranscriptStorageError) || error.code !== 'transcript_busy')
+                throw error;
+            writeError('该会话记录正在被另一个 Xiaok 进程或归档操作占用。请退出正在使用该会话的窗口或稍后重试，也可以运行 xiaok chat 开启新会话。');
+            process.exitCode = 1;
+            return;
+        }
         bootstrapCleanup.push(() => transcriptLogger.close());
         const multiAgentProgress = new MultiAgentProgressView();
         const subAgentNotices = new SubAgentNoticeQueue();
@@ -683,9 +749,9 @@ async function runChat(initialInput, opts) {
                     if (event.type === 'execution_health' && event.state === 'cleanup_pending' && !opts.print && !opts.json)
                         writeOrchestrationBlock('\n执行长时间无进展或已取消，正在等待工具实际退出并清理资源。\n');
                     if (event.type === 'model_recovery') {
-                        log.info('model_recovery', { sessionId, attempt: event.attempt, delayMs: event.delayMs, remainingMs: event.remainingMs });
+                        log.info('model_recovery', { sessionId, attempt: event.attempt, delayMs: event.delayMs, remainingMs: event.remainingMs, failure: sanitizeModelFailure(event.failure) });
                         if (!opts.print && !opts.json)
-                            writeOrchestrationBlock(`\n模型连接中断，${Math.ceil(event.delayMs / 1000)} 秒后自动续接（第 ${event.attempt} 次，恢复窗口剩余 ${Math.ceil(event.remainingMs / 60000)} 分钟）。Esc 可中断。\n`);
+                            writeOrchestrationBlock(`\n${formatModelRecoveryNotice(event)}\n`);
                     }
                     onRuntimeActivity?.(event);
                 });
@@ -1069,6 +1135,14 @@ async function runChat(initialInput, opts) {
             signal?.throwIfAborted();
             return answer;
         }
+        function writeQuestionTranscript(text) {
+            if (replRenderer.hasActiveScrollRegion()) {
+                scrollRegion.writeAtContentCursor(text);
+            }
+            else {
+                process.stdout.write(text);
+            }
+        }
         const workflowTools = [
             createAskUserTool({
                 ask: async (question, placeholder, interaction, signal) => {
@@ -1085,6 +1159,7 @@ async function runChat(initialInput, opts) {
                                 renderFrame: (lines) => askUserRenderFrame?.(lines) ?? false,
                                 clearFrame: () => askUserClearFrame?.(),
                                 readText: readQuestionText,
+                                writeTranscript: writeQuestionTranscript,
                                 signal,
                             });
                             return [...result.labels, result.otherText]
@@ -1159,6 +1234,7 @@ async function runChat(initialInput, opts) {
                 renderFrame: (lines) => askUserRenderFrame?.(lines) ?? false,
                 clearFrame: () => askUserClearFrame?.(),
                 readText: readQuestionText,
+                writeTranscript: writeQuestionTranscript,
             }),
             createInstallSkillTool({
                 cwd,
@@ -1217,9 +1293,6 @@ async function runChat(initialInput, opts) {
             statusBar.updateMode(nextMode);
             return nextMode;
         });
-        // 嵌入式 channel 管理
-        const embeddedChannels = [];
-        const embeddedApprovalStore = new InMemoryApprovalStore();
         let interactiveBashActive = false;
         const registryFactory = createPlatformRegistryFactory({
             notifyReminder: (message) => {
@@ -1234,6 +1307,9 @@ async function runChat(initialInput, opts) {
             },
             runInteractiveBash: !opts.print && !opts.json && process.stdin.isTTY && process.stdout.isTTY && process.platform !== 'win32'
                 ? async (input, context) => {
+                    if (!await waitForTerminalCursorReport())
+                        return `Error: ${getUiCopy().terminalRedrawPending}`;
+                    // Claim only after the await: concurrent requests must recheck ownership.
                     if (interactiveBashActive)
                         return 'Error: 本地交互终端正被另一条命令使用，请稍后重试。';
                     context?.signal?.throwIfAborted();
@@ -1290,9 +1366,6 @@ async function runChat(initialInput, opts) {
                     prompt: (toolName, toolInput, signal) => showPermissionPrompt(toolName, toolInput, {
                         transcriptLogger, renderer: replRenderer, permissionMode: permissionManager.getMode(), signal,
                     }),
-                    race: embeddedChannels.length > 0
-                        ? tuiDecide => embeddedChannels[0].makeOnPrompt(tuiDecide)(name, input)
-                        : undefined,
                     addAllowRule: (scope, rule) => addAllowRule(scope, rule, cwd),
                     addSessionRule: rule => permissionManager.addSessionRule(rule),
                 }));
@@ -1453,7 +1526,6 @@ async function runChat(initialInput, opts) {
             await settle([
                 () => verificationClient?.dispose(), () => registry.dispose(), () => transcriptLogger.close(),
                 () => platform.dispose(), () => disposeModelAdapter(adapter), () => memoryStore.close?.(),
-                ...embeddedChannels.map(channel => () => channel.cleanup()),
             ]);
             if (errors.length)
                 throw new AggregateError(errors, 'chat_resource_cleanup_unconfirmed');
@@ -1590,7 +1662,8 @@ async function runChat(initialInput, opts) {
             onChange: refreshSkills,
         });
         if (persistedSession) {
-            commandAgent.restoreSession(persistedSession);
+            if (commandAgent.restoreSession(persistedSession))
+                process.stderr.write(getUiCopy().kimiPublicHistoryRecovered + '\n');
         }
         const startupSnapshot = commandAgent.exportSession();
         const startupHistoryBasis = observationSession?.getPublishedHistoryBasis();
@@ -2688,6 +2761,8 @@ async function runChat(initialInput, opts) {
             const activityCanWrite = canWrite && runtimeState.getSnapshot().turnSurfaceState === 'input_ready';
             cliActivities?.flush(activityCanWrite, writeOrchestrationBlock);
             if (activityCanWrite) {
+                if (sessionStorageNotice && writeOrchestrationBlock(sessionStorageNotice))
+                    sessionStorageNotice = undefined;
                 const notice = activityStartupNotices.take();
                 if (notice) {
                     if (writeOrchestrationBlock(notice.text))
@@ -2696,6 +2771,8 @@ async function runChat(initialInput, opts) {
             }
         };
         const persistSessionBody = async (options = {}) => {
+            if (sessionPersistenceDisabled)
+                return;
             if (options.refreshIntentLedger ?? true) {
                 await refreshIntentLedger();
             }
@@ -2734,7 +2811,16 @@ async function runChat(initialInput, opts) {
             if (observationSession && historyBasis !== undefined)
                 observationSession.notePublishedHistory(snapshot, historyBasis);
         };
-        const persistSession = (...args) => trackSessionWrite(() => persistSessionBody(...args));
+        const persistSession = (...args) => trackSessionWrite(async () => {
+            try {
+                await persistSessionBody(...args);
+            }
+            catch (error) {
+                if (!(error instanceof ProfileAccountHomeError))
+                    throw error;
+                disableSessionPersistence(error);
+            }
+        });
         const pauseCurrentGoalForInterruption = async (reason, requestSource) => {
             try {
                 if (isGoalArmed() && currentGoalState?.status === 'active') {
@@ -3263,7 +3349,7 @@ async function runChat(initialInput, opts) {
             return (profile?.label ?? providerId).toLowerCase();
         };
         // 首次使用引导：没有任何可用 provider key 时，在欢迎页下方提示 xiaok login
-        const hasAnyProviderKey = listProviderProfiles().some((profile) => resolveProviderApiKey(config, profile.id) !== '');
+        const hasAnyProviderKey = runtimeConfig?.hasModelCredentials || listProviderProfiles().some((profile) => resolveProviderApiKey(config, profile.id) !== '');
         inputReader.setTranscriptLogger(transcriptLogger);
         const originalStdoutWrite = process.stdout.write.bind(process.stdout);
         const originalStderrWrite = process.stderr.write.bind(process.stderr);
@@ -3580,6 +3666,10 @@ async function runChat(initialInput, opts) {
                 }
             };
             inputReader.setToggleTranscriptHandler(async () => {
+                if (!await waitForTerminalCursorReport()) {
+                    scrollRegion.writeAtContentCursor(`\n${getUiCopy().terminalRedrawPending}\n`);
+                    return;
+                }
                 await openTranscriptPager({
                     buffer: transcriptBuffer,
                     host: {
@@ -3753,6 +3843,7 @@ async function runChat(initialInput, opts) {
                 endStreamingPhaseForInterrupt();
                 flushSubAgentNotices();
                 if (e.toolName === 'AskUserQuestion' || e.toolName === 'ask_user') {
+                    toolExplorer.reset();
                     turnHadAskUserQuestion = true;
                     maybeAdvanceCurrentTurnStageForTool(e.turnId, e.toolName, e.toolInput);
                     return;
@@ -4073,6 +4164,9 @@ async function runChat(initialInput, opts) {
                         : undefined);
                     interactiveNotificationsReady = true;
                     flushSubAgentNotices();
+                    // First screen is up: load the segmentation dictionary off the main thread so the
+                    // first turn's memory search does not pay for it (#145 / #147). Idempotent.
+                    prewarmSegmentation();
                     input = await pendingInput;
                     if (input !== null)
                         nativeInputOrigin = captureNativeInputOrigin(input);
@@ -4265,6 +4359,41 @@ async function runChat(initialInput, opts) {
                     dismissWelcomeScreen();
                     if (trimmed === '/help') {
                         writeCommandOutput(trimmed, buildChatHelpText(skills));
+                        return 'continue';
+                    }
+                    if (trimmed === '/version') {
+                        writeCommandOutput(trimmed, formatVersionInfo());
+                        return 'continue';
+                    }
+                    if (trimmed === '/statusline' || trimmed.startsWith('/statusline ')) {
+                        let argument = trimmed.slice('/statusline'.length).trim();
+                        if (!argument) {
+                            if (!isTTY() || terminalUiSuspended) {
+                                writeCommandOutput(trimmed, runStatuslineCommand('', statusBar));
+                                return 'continue';
+                            }
+                            if (scrollRegion.isActive() && !terminalUiSuspended) {
+                                scrollRegion.clearOverlayPromptState();
+                                replRenderer.prepareForInput();
+                            }
+                            try {
+                                const selected = await withPausedLiveActivity(() => selectStatuslineFields(statusBar.getEditableFields(), {
+                                    renderer: replRenderer, preview: fields => statusBar.getStatusLineForFields(fields),
+                                }));
+                                if (selected === null) {
+                                    writeCommandOutput(trimmed, '已取消状态栏设置。\n');
+                                    return 'continue';
+                                }
+                                argument = selected.length ? selected.join(',') : 'off';
+                            }
+                            catch (error) {
+                                writeCommandOutput(trimmed, `状态栏菜单未能完成：${error instanceof Error ? error.message : String(error)}\n`);
+                                return 'continue';
+                            }
+                        }
+                        const output = runStatuslineCommand(argument, statusBar);
+                        writeCommandOutput(trimmed, output);
+                        scrollRegion.updateStatusLine(statusBar.getStatusLine());
                         return 'continue';
                     }
                     const goalCommand = parseGoalSlashCommand(trimmed);
@@ -4486,55 +4615,6 @@ async function runChat(initialInput, opts) {
                         writeCommandOutput(trimmed, `Skill debug mode: ${skillDebugEnabled ? 'ON' : 'OFF'}\n每次输入将显示 stage 分析（intent、context 检查、耗时预估）。\n\n`);
                         return 'continue';
                     }
-                    if (trimmed === '/yzjchannel') {
-                        if (intentVerificationDefinition || readNativeJournalLength(sessionStore.getIntentNativeLedgerSync(sessionId)?.nativeContracts)) {
-                            writeCommandOutput(trimmed, 'intent_native_execution_current_required：此原 Intent 会话不能开启未绑定的后台模型入口。\n');
-                            return 'continue';
-                        }
-                        if (productObservation) {
-                            writeCommandOutput(trimmed, 'SOL_PI_CHANNEL_NOT_READY：观察归档仅限当前本地会话；外部通道请退出后新建普通会话。\n');
-                            return 'continue';
-                        }
-                        if (embeddedChannels.length > 0) {
-                            writeCommandOutput(trimmed, '已有活跃的云之家 channel，请先关闭当前 chat 进程再重新连接。\n\n');
-                            return 'continue';
-                        }
-                        const yzjConfig = (() => {
-                            try {
-                                return resolveYZJConfig(config);
-                            }
-                            catch {
-                                writeCommandOutput(trimmed, 'YZJ 未配置，请先运行 xiaok yzjchannel config set-webhook-url <url>\n\n');
-                                return null;
-                            }
-                        })();
-                        if (!yzjConfig)
-                            return 'continue';
-                        const namedChannels = config.channels?.yzj?.namedChannels ?? [];
-                        const selectedChannel = await selectYZJChannel(namedChannels);
-                        if (!selectedChannel) {
-                            writeCommandOutput(trimmed, '已取消。\n\n');
-                            return 'continue';
-                        }
-                        const transport = new YZJTransport({ webhookUrl: yzjConfig.webhookUrl });
-                        const allowedSenders = normalizeAllowedSenders(selectedChannel.allowedSenders ?? yzjConfig.allowedSenders);
-                        const embedded = new EmbeddedYZJChannel({
-                            allowedSenders,
-                            runtimeFacade: runtimeFacade,
-                            runtimeHooks,
-                            approvalStore: embeddedApprovalStore,
-                            transport,
-                            selectedChannel,
-                            yzjConfig,
-                            sessionId,
-                            cwd,
-                        });
-                        await embedded.start();
-                        embeddedChannels.push(embedded);
-                        if (!allowedSenders?.length)
-                            writeCommandOutput(trimmed, `${SENDER_ALLOWLIST_MIGRATION}\n\n`);
-                        return 'continue';
-                    }
                     if (trimmed === '/mode' || trimmed.startsWith('/mode ')) {
                         let [, requestedMode] = trimmed.split(/\s+/, 2);
                         if (!requestedMode) {
@@ -4586,14 +4666,26 @@ async function runChat(initialInput, opts) {
                             scrollRegion.clearOverlayPromptState();
                             replRenderer.prepareForInput();
                         }
-                        const selected = await selectModel(config, { renderer: replRenderer });
+                        // Capture the public configuration at the user's selection gesture.
+                        // Confirmation still compares this exact revision; cancellation changes nothing.
+                        let selectionRuntime;
+                        let selectionConfig = config;
+                        try {
+                            selectionRuntime = runtimeConfig ? loadRuntimeConfig() : undefined;
+                            selectionConfig = selectionRuntime?.config ?? config;
+                        }
+                        catch (error) {
+                            writeCommandOutput(trimmed, `切换失败：${String(error)}\n\n`);
+                            return 'continue';
+                        }
+                        const selected = await selectModel(selectionConfig, { renderer: replRenderer });
                         if (selected) {
-                            // 如果选的是 provider 目录里的模型（尚未在 config.models 中），自动注册
+                            // 如果选的是 provider 目录里的模型（尚未在 selectionConfig.models 中），自动注册
                             const providerProfile = getProviderProfile(selected.provider);
                             const variant = providerProfile?.availableModels?.find(v => v.modelId === selected.modelId);
-                            const selectedProvider = config.providers[selected.provider];
+                            const selectedProvider = selectionConfig.providers[selected.provider];
                             const catalogRuntimeEligible = selected.provider !== 'kimi'
-                                || variant?.model !== 'k3'
+                                || !isKimiCodingRuntimeModel(variant?.model)
                                 || (selectedProvider?.protocol === 'openai_legacy'
                                     && isOfficialKimiK3OpenAIEndpoint(selectedProvider.baseUrl));
                             const variantRuntimeOptions = variant && selectedProvider && catalogRuntimeEligible
@@ -4605,21 +4697,21 @@ async function runChat(initialInput, opts) {
                                     catalogConstraints: variant.runtimeConstraints,
                                 }).runtimeOptions
                                 : undefined;
-                            const nextModels = config.models[selected.modelId]
+                            const nextModels = selectionConfig.models[selected.modelId]
                                 ? selected.reasoningEffort
                                     ? {
-                                        ...config.models,
+                                        ...selectionConfig.models,
                                         [selected.modelId]: {
-                                            ...config.models[selected.modelId],
+                                            ...selectionConfig.models[selected.modelId],
                                             runtimeOptions: {
-                                                ...config.models[selected.modelId].runtimeOptions,
+                                                ...selectionConfig.models[selected.modelId].runtimeOptions,
                                                 reasoningEffort: selected.reasoningEffort,
                                             },
                                         },
                                     }
-                                    : config.models
+                                    : selectionConfig.models
                                 : {
-                                    ...config.models,
+                                    ...selectionConfig.models,
                                     [selected.modelId]: {
                                         provider: selected.provider,
                                         model: variant?.model ?? selected.model,
@@ -4631,20 +4723,27 @@ async function runChat(initialInput, opts) {
                                     },
                                 };
                             const newConfig = {
-                                ...config,
+                                ...selectionConfig,
                                 models: nextModels,
                                 defaultProvider: selected.provider,
                                 defaultModelId: selected.modelId,
                             };
                             try {
-                                const nextAdapter = createAdapter(newConfig);
+                                const nextRuntime = selectionRuntime ? { ...selectionRuntime, config: newConfig } : undefined;
+                                const nextAdapter = nextRuntime ? createRuntimeAdapter(nextRuntime) : createAdapter(newConfig);
                                 const currentProfile = resolveRegisteredStrictKimiK3Profile(adapter);
                                 const nextProfile = resolveRegisteredStrictKimiK3Profile(nextAdapter);
                                 const nextModelCapabilities = resolveModelCapabilities(nextAdapter);
-                                await saveConfig(newConfig);
-                                adapter = nextAdapter;
+                                if (selectionRuntime) {
+                                    runtimeConfig = selectionRuntime.selectModel(newConfig);
+                                    adapter = createRuntimeAdapter(runtimeConfig);
+                                }
+                                else {
+                                    await saveConfig(newConfig);
+                                    adapter = nextAdapter;
+                                }
                                 modelCapabilities = nextModelCapabilities;
-                                config = newConfig;
+                                config = runtimeConfig?.config ?? newConfig;
                                 intentBoundaryResolver = createConfiguredIntentBoundaryResolver();
                                 commandAgent.setAdapter(adapter);
                                 if (currentProfile !== nextProfile)
@@ -4999,7 +5098,7 @@ async function runChat(initialInput, opts) {
         }
         finally {
             try {
-                await finalizeChat();
+                await finalizeChatWithDiagnostics();
             }
             finally {
                 finishTerminal();

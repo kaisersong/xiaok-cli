@@ -1,6 +1,6 @@
 import { type KSwarmHostSubject } from './kswarm-host-subject.js';
 import type { OwnerEnrollmentRequest, OwnerEnrollmentRequestObservation, OwnerEnrollmentRequestRecovery, OwnerEnrollmentChallenge } from './owner-enrollment-request.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import type { ControllerPeer } from './controller-public-daemon.js';
 import type { createCompletionBoundary } from './completion-boundary.js';
 import { type PublicProfileIndex, type OwnerEnrollment } from './profile-owner-registry.js';

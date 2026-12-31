@@ -1,5 +1,4 @@
 import type {AssistantMessage} from '../../../shared/assistant-inbox-contract';
-import { A2uiInlineCard } from './a2ui/A2uiInlineCard';
 import { inlineUiKey, isInlineUiArtifact, separateInlineUiOutputs } from '../lib/inline-ui';
 import type {InterruptedTask} from '../lib/interrupted-task';
 import { LegacyContextImport } from './LegacyContextImport';
@@ -598,8 +597,7 @@ export function ChatView({ uiPreviews = [],
                     </div>
                   </>
                 ) : msg.role === 'assistant_message' && msg.assistantMessage ? (<AssistantMessageBubble message={msg.assistantMessage}/>) : msg.role === 'ui_card' ? (
-                  <A2uiInlineCard artifact={msg.uiCard?.artifact} preview={status === 'running' ? uiPreviews.find(preview =>
-                    preview.toolUseId === msg.uiCard?.previewToolUseId && (preview.sourceTaskId ?? thread.currentTaskId) === msg.uiCard?.sourceTaskId) : undefined} />
+                  null
                 ) : msg.role === 'progress' ? (
                   <div className="flex items-center gap-2 py-1 text-sm text-[var(--c-text-secondary)] select-text">
                     <div className="relative size-3 shrink-0" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -705,7 +703,6 @@ export function ChatView({ uiPreviews = [],
               </div>
             )}
 
-            {standaloneResultEligible && standaloneInlineArtifacts.map(artifact => <A2uiInlineCard key={inlineUiKey(artifact)} artifact={artifact} />)}
             {/* Result card + generated files (only if not already shown as a message) */}
             {showStandaloneResult ? (
               <ResultCard

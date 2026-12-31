@@ -86,7 +86,7 @@ export function parseProfileSourceReview(raw) {
             throw Error('profile_source_review_path');
         let physicalKey, namespaceKey;
         if (source.kind === 'sqlite-db') {
-            if (!['session-sqlite-v1', 'loop-sqlite-v1', 'goal-sqlite-v1', 'writer-lock-sqlite-v1', 'codex-native-sqlite-v1', 'codex-routes-sqlite-v1', 'artifact-workspace-sqlite-v1', 'kswarm-state-sqlite-v1', 'multi-agent-groups-sqlite-v1'].includes(source.snapshotFormat))
+            if (!['session-sqlite-v1', 'loop-sqlite-v1', 'goal-sqlite-v1', 'writer-lock-sqlite-v1', 'codex-native-sqlite-v1', 'codex-routes-sqlite-v1', 'artifact-workspace-sqlite-v1', 'kswarm-state-sqlite-v1', 'multi-agent-groups-sqlite-v1', 'timed-actions-sqlite-v1', 'harness-budget-sqlite-v1', 'broker-room-sqlite-v1', 'root-nmp-ledger-v1'].includes(source.snapshotFormat))
                 throw Error('profile_source_review_format');
             const database = fields(source.database, ['basename', 'device', 'inode']);
             text(database.basename, 255);
@@ -117,6 +117,8 @@ export function parseProfileSourceReview(raw) {
             throw Error('profile_source_review_limit');
         captured.push(source);
     }
+    if (captured.some(s => s.kind === 'sqlite-db' && s.snapshotFormat === 'root-nmp-ledger-v1') && (captured.length !== 1 || captured[0].database?.basename !== 'root-resource-v1.sqlite'))
+        throw Error('profile_source_root_nmp_set');
     set.sources = captured;
     review.principal = principal;
     review.sourceSet = set;

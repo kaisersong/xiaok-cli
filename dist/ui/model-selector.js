@@ -1,6 +1,8 @@
+import { normalizeEnhancedKeys } from './keyboard-protocol.js';
 import { stdin, stdout } from 'process';
 import { boldCyan, dim } from './render.js';
-import { getProviderProfile } from '../ai/providers/registry.js';
+import { collapseFlashChoices, resolveEffectiveModelEntry } from '../ai/providers/deepseek-models.js';
+import { getAvailableProviderModels, getProviderProfile } from '../ai/providers/registry.js';
 import { getDefaultModelReasoningEffort, getSupportedModelReasoningEfforts } from '../ai/providers/model-reasoning-effort.js';
 import { resolveProviderTransport } from '../ai/providers/auth-resolver.js';
 function availableEfforts(config, option) {
@@ -14,8 +16,9 @@ export function buildModelOptions(config) {
     const seen = new Set();
     const result = [];
     // 1. 已配置的模型（来自 config.models）
-    for (const [id, modelEntry] of Object.entries(config.models)) {
-        const providerConfig = config.providers[modelEntry.provider];
+    for (const [id, saved] of Object.entries(config.models)) {
+        const providerConfig = config.providers[saved.provider];
+        const modelEntry = resolveEffectiveModelEntry(saved, providerConfig);
         const providerProfile = getProviderProfile(modelEntry.provider);
         const providerLabel = providerProfile?.label ?? modelEntry.provider;
         const providerDesc = providerConfig?.type === 'custom'
@@ -35,10 +38,10 @@ export function buildModelOptions(config) {
         if (providerConfig.type !== 'first_party')
             continue;
         const profile = getProviderProfile(providerId);
-        if (!profile?.availableModels)
+        if (!profile)
             continue;
         const providerLabel = profile.label;
-        for (const variant of profile.availableModels) {
+        for (const variant of getAvailableProviderModels(profile, providerConfig) ?? []) {
             if (seen.has(variant.modelId))
                 continue;
             seen.add(variant.modelId);
@@ -52,7 +55,8 @@ export function buildModelOptions(config) {
         }
     }
     // Stable grouping keeps configured models before catalog variants within each provider.
-    return result.sort((a, b) => a.provider.localeCompare(b.provider, 'en'));
+    return collapseFlashChoices(result, config.providers.deepseek, config.defaultModelId)
+        .sort((a, b) => a.provider.localeCompare(b.provider, 'en'));
 }
 function formatModelSelectorLines(models, selectedIdx, efforts) {
     const lines = ['选择模型（强度仅在当前模型内比较）'];
@@ -148,7 +152,7 @@ export async function selectModel(config, options = {}) {
             resolve(result);
         };
         const onData = (data) => {
-            const key = data.toString('utf8');
+            const key = normalizeEnhancedKeys(data).toString('utf8');
             if (key === '\x03' || key === '\x1b') {
                 done(null);
                 return;

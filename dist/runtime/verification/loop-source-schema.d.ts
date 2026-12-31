@@ -1,4 +1,51 @@
 export declare const LOOP_SOURCE_SCHEMAS: Readonly<{
+    readonly assistantCalendar: readonly [{
+        readonly type: "index";
+        readonly name: "assistant_calendar_latest";
+        readonly tbl_name: "assistant_calendar_generations";
+        readonly sql: "CREATE INDEX assistant_calendar_latest ON assistant_calendar_generations(epoch,id DESC)";
+    }, {
+        readonly type: "table";
+        readonly name: "assistant_calendar_connection";
+        readonly tbl_name: "assistant_calendar_connection";
+        readonly sql: "CREATE TABLE assistant_calendar_connection(id INTEGER PRIMARY KEY CHECK(id=1),epoch INTEGER NOT NULL,enabled INTEGER NOT NULL,binary_path TEXT NOT NULL,account_hash TEXT NOT NULL)";
+    }, {
+        readonly type: "table";
+        readonly name: "assistant_calendar_generations";
+        readonly tbl_name: "assistant_calendar_generations";
+        readonly sql: "CREATE TABLE assistant_calendar_generations(id INTEGER PRIMARY KEY AUTOINCREMENT,epoch INTEGER NOT NULL,collected_at INTEGER NOT NULL,snapshot_json TEXT NOT NULL)";
+    }];
+    readonly assistantDerived: readonly [{
+        readonly type: "index";
+        readonly name: "sqlite_autoindex_assistant_calendar_memory_settings_1";
+        readonly tbl_name: "assistant_calendar_memory_settings";
+        readonly sql: null;
+    }, {
+        readonly type: "index";
+        readonly name: "sqlite_autoindex_assistant_derived_lineage_1";
+        readonly tbl_name: "assistant_derived_lineage";
+        readonly sql: null;
+    }, {
+        readonly type: "index";
+        readonly name: "sqlite_autoindex_assistant_derived_run_markers_1";
+        readonly tbl_name: "assistant_derived_run_markers";
+        readonly sql: null;
+    }, {
+        readonly type: "table";
+        readonly name: "assistant_calendar_memory_settings";
+        readonly tbl_name: "assistant_calendar_memory_settings";
+        readonly sql: "CREATE TABLE assistant_calendar_memory_settings(owner_id TEXT NOT NULL,profile_id TEXT NOT NULL,enabled INTEGER NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(owner_id,profile_id))";
+    }, {
+        readonly type: "table";
+        readonly name: "assistant_derived_run_markers";
+        readonly tbl_name: "assistant_derived_run_markers";
+        readonly sql: "CREATE TABLE assistant_derived_run_markers(run_id TEXT PRIMARY KEY,profile_id TEXT NOT NULL)";
+    }, {
+        readonly type: "table";
+        readonly name: "assistant_derived_lineage";
+        readonly tbl_name: "assistant_derived_lineage";
+        readonly sql: "CREATE TABLE assistant_derived_lineage(run_id TEXT PRIMARY KEY,profile_id TEXT NOT NULL,lineage_json TEXT NOT NULL)";
+    }];
     readonly loop: readonly [{
         readonly type: "index";
         readonly name: "idx_assistant_candidates_run";
@@ -417,6 +464,78 @@ export declare const LOOP_SOURCE_SCHEMAS: Readonly<{
         readonly tbl_name: "evidence_anomalies";
         readonly sql: "CREATE TABLE evidence_anomalies ( id text primary key, loop_id text not null, owner_kind text not null, owner_id text not null, kind text not null, status text not null, first_seen_at integer not null, last_seen_at integer not null, last_resolved_at integer, seen_count integer not null, ignored_until integer, message text not null, evidence_ids_json text not null, metadata_json text not null default '{}', unique(loop_id, owner_kind, owner_id, kind) )";
     }];
+    readonly assistantAnalysisSelection: {
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: string;
+    }[];
+    readonly assistantAnalysisBudget: ({
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: null;
+    } | {
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: string;
+    })[];
+    readonly assistantQuality: ({
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: null;
+    } | {
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: string;
+    })[];
+    readonly assistantSources: ({
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: string;
+    } | {
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: null;
+    })[];
+    readonly assistantActions: ({
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: null;
+    } | {
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: string;
+    })[];
+    readonly assistantLaunch: ({
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: null;
+    } | {
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: string;
+    })[];
+    readonly assistantPeriodic: ({
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: null;
+    } | {
+        type: string;
+        name: string;
+        tbl_name: string;
+        sql: string;
+    })[];
 }>;
 export declare const LOOP_SOURCE_MIGRATED_TABLES: Readonly<{
     readonly loop_definitions: readonly ["CREATE TABLE loop_definitions ( id text primary key, title text not null, description text not null, status text not null, active_run_id text, created_at integer not null, updated_at integer not null , origin text not null default 'built_in', deleted_at integer, delete_reason text)", "CREATE TABLE loop_definitions ( id text primary key, title text not null, description text not null, status text not null, active_run_id text, delete_reason text, created_at integer not null, updated_at integer not null , origin text not null default 'built_in', deleted_at integer)", "CREATE TABLE loop_definitions ( id text primary key, title text not null, description text not null, status text not null, active_run_id text, deleted_at integer, created_at integer not null, updated_at integer not null , origin text not null default 'built_in', delete_reason text)", "CREATE TABLE loop_definitions ( id text primary key, title text not null, description text not null, status text not null, active_run_id text, deleted_at integer, delete_reason text, created_at integer not null, updated_at integer not null , origin text not null default 'built_in')", "CREATE TABLE loop_definitions ( id text primary key, title text not null, description text not null, status text not null, origin text not null default 'built_in', active_run_id text, created_at integer not null, updated_at integer not null , deleted_at integer, delete_reason text)", "CREATE TABLE loop_definitions ( id text primary key, title text not null, description text not null, status text not null, origin text not null default 'built_in', active_run_id text, delete_reason text, created_at integer not null, updated_at integer not null , deleted_at integer)", "CREATE TABLE loop_definitions ( id text primary key, title text not null, description text not null, status text not null, origin text not null default 'built_in', active_run_id text, deleted_at integer, created_at integer not null, updated_at integer not null , delete_reason text)", "CREATE TABLE loop_definitions ( id text primary key, title text not null, description text not null, status text not null, origin text not null default 'built_in', active_run_id text, deleted_at integer, delete_reason text, created_at integer not null, updated_at integer not null )"];
@@ -1636,4 +1755,194 @@ export declare const LOOP_SOURCE_COLUMN_TYPES: Readonly<{
         readonly notnull: 1;
         readonly pk: 0;
     }];
+    readonly assistant_calendar_memory_settings: readonly [{
+        readonly name: "owner_id";
+        readonly type: "TEXT";
+        readonly notnull: 1;
+        readonly pk: 1;
+    }, {
+        readonly name: "profile_id";
+        readonly type: "TEXT";
+        readonly notnull: 1;
+        readonly pk: 2;
+    }, {
+        readonly name: "enabled";
+        readonly type: "INTEGER";
+        readonly notnull: 1;
+        readonly pk: 0;
+    }, {
+        readonly name: "revision";
+        readonly type: "INTEGER";
+        readonly notnull: 1;
+        readonly pk: 0;
+    }];
+    readonly assistant_derived_run_markers: readonly [{
+        readonly name: "run_id";
+        readonly type: "TEXT";
+        readonly notnull: 0;
+        readonly pk: 1;
+    }, {
+        readonly name: "profile_id";
+        readonly type: "TEXT";
+        readonly notnull: 1;
+        readonly pk: 0;
+    }];
+    readonly assistant_derived_lineage: readonly [{
+        readonly name: "run_id";
+        readonly type: "TEXT";
+        readonly notnull: 0;
+        readonly pk: 1;
+    }, {
+        readonly name: "profile_id";
+        readonly type: "TEXT";
+        readonly notnull: 1;
+        readonly pk: 0;
+    }, {
+        readonly name: "lineage_json";
+        readonly type: "TEXT";
+        readonly notnull: 1;
+        readonly pk: 0;
+    }];
+    readonly assistant_calendar_connection: readonly [{
+        readonly name: "id";
+        readonly type: "INTEGER";
+        readonly notnull: 0;
+        readonly pk: 1;
+    }, {
+        readonly name: "epoch";
+        readonly type: "INTEGER";
+        readonly notnull: 1;
+        readonly pk: 0;
+    }, {
+        readonly name: "enabled";
+        readonly type: "INTEGER";
+        readonly notnull: 1;
+        readonly pk: 0;
+    }, {
+        readonly name: "binary_path";
+        readonly type: "TEXT";
+        readonly notnull: 1;
+        readonly pk: 0;
+    }, {
+        readonly name: "account_hash";
+        readonly type: "TEXT";
+        readonly notnull: 1;
+        readonly pk: 0;
+    }];
+    readonly assistant_calendar_generations: readonly [{
+        readonly name: "id";
+        readonly type: "INTEGER";
+        readonly notnull: 0;
+        readonly pk: 1;
+    }, {
+        readonly name: "epoch";
+        readonly type: "INTEGER";
+        readonly notnull: 1;
+        readonly pk: 0;
+    }, {
+        readonly name: "collected_at";
+        readonly type: "INTEGER";
+        readonly notnull: 1;
+        readonly pk: 0;
+    }, {
+        readonly name: "snapshot_json";
+        readonly type: "TEXT";
+        readonly notnull: 1;
+        readonly pk: 0;
+    }];
+    readonly assistant_analysis_selection: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_analysis_clock: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_analysis_runs: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_analysis_attempts: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_quality_context: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_quality_state: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_quality_assessments: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_source_runs: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_action_proposals: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_launch_drafts: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_launch_operations: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_active_work_claims: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_launch_draft_links: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_launch_confirmation_history: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_launch_events: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_periodic_policy: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_digest_clock: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_digest_deliveries: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
+    readonly assistant_notification_revision_ledger: {
+        name: string;
+        type: string;
+        notnull: boolean;
+    }[];
 }>;

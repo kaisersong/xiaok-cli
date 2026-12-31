@@ -1,4 +1,4 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import type { VerificationOwner } from './proof-authority.js';
 import { type IntentApplicationBinding } from './intent-application-binding.js';
 import { type VerificationDependency, type VerificationTuple } from './protocol.js';

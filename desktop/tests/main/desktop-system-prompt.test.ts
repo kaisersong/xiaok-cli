@@ -3,18 +3,13 @@ import { homedir } from 'node:os';
 import { buildDesktopSystemPrompt, VISUAL_PDF_EXPORT_GUIDANCE } from '../../electron/desktop-system-prompt.js';
 
 describe('Desktop system prompt contract', () => {
-  it('chooses built-in visual output from business intent without asking for tool names', () => {
+  it('does not advertise removed render_ui tool while keeping plain-text delivery rules', () => {
     const prompt = buildDesktopSystemPrompt();
-    expect(prompt).toContain('render_ui');
-    for (const term of ['图表', '指标卡', '筛选', 'CSV']) expect(prompt).toContain(term);
-    expect(prompt).toMatch(/不.*(?:点名|说出).*工具名/);
-    expect(prompt).toMatch(/工具.*可用/);
+    // render_ui / a2ui 已在简化 Phase 1 裁撤，提示词不得再引导模型调用它。
+    expect(prompt).not.toContain('render_ui');
     expect(prompt).toContain('普通问答');
     expect(prompt).toContain('纯文本');
-    expect(prompt).toMatch(/不能.*(?:替代|代替).*报告/);
-    expect(prompt).toContain('不编造数据');
-    expect(prompt).toContain('当前工具权限');
-    expect(prompt).toMatch(/不要.*(?:添加|构造).*字段/);
+    expect(prompt).toContain('全部产物完成后再交付');
   });
 
   it('keeps the base policy compact and uses runtime environment paths', () => {

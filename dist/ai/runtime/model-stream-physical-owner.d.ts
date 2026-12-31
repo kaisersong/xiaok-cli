@@ -4,6 +4,7 @@ export interface ModelReadReceipt {
     classifyFailure(error: unknown): void;
 }
 export interface ModelStreamPhysicalRun {
+    assertCurrent(): void;
     observeRead<T>(raw: Promise<T>, knownReasons: () => readonly unknown[]): ModelReadReceipt;
     observeReturn<T>(raw: Promise<T>): void;
     noteReturnFailure(error: unknown): void;

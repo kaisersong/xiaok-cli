@@ -55,7 +55,25 @@ function captureBranches(tree, lease, descendants, origin, candidate, issued, se
 /** One actual final-authorized native invocation owns this scope. Async work
  * retaining an ALS store after native return cannot allocate another child. */
 export function createManagedCompoundLifecycle(input) {
-    const scope = new AsyncLocalStorage(), states = new Map();
+    const managedInvocationStorage = new AsyncLocalStorage();
+    const managedInvocationRows = new WeakMap();
+    const scope = {
+        getStore() {
+            const token = managedInvocationStorage.getStore();
+            if (!token)
+                return undefined;
+            const row = managedInvocationRows.get(token);
+            if (!row)
+                throw Error('compound_private_scope_unconfirmed');
+            return row;
+        },
+        run(row, work) {
+            const token = Object.freeze(Object.create(null));
+            managedInvocationRows.set(token, row);
+            return managedInvocationStorage.run(token, work);
+        }
+    };
+    const states = new Map();
     const named = new Map();
     const { session, store, root, journal, owner, chain, treeRoot } = input, sessionIdentity = session.exportSnapshot().sessionId;
     function exactRow(row, state) {

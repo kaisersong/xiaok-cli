@@ -1,22 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { syncDirectoryTreeStrict } from '../../utils/atomic-file.js';
+import { syncDirectoryTreeStrict, readOwnAtomicErrorCode } from '../../utils/atomic-file.js';
 import { canonicalVerificationJson, VERIFICATION_BUDGET } from './protocol.js';
 import { assertVerificationDatabaseBudget, runVerificationTransaction } from './storage-budget.js';
 import { migrationOwnerFileName, migrationProfileDirectoryName, parseMigrationMarker } from './migration-markers.js';
-function synchronous(value) { if (value !== undefined) {
-    void Promise.resolve(value).catch(() => { });
-    throw Error('migration_publisher_sync');
-} }
-function probe(path) { try {
-    return lstatSync(path);
-}
-catch (error) {
-    if (error.code === 'ENOENT')
-        return undefined;
-    throw error;
-} }
+import { createMainRootActivationClaimJournal } from './main-root-activation-claim.js';
+import { createMainRootFamilyJournal } from './main-root-family-enrollment-journal.js';
+import { createMigrationJournalSyncIo } from './migration-journal-sync-io.js';
+const journalSdk = Object.freeze({ randomUUID, chmodSync, closeSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync });
+const retainedJournalDatabases = new Set();
 function identity(marker) { if (marker.state === 'migrated') {
     const { state: _state, importReceiptHash: _receipt, ...facts } = marker;
     return canonicalVerificationJson(facts);
@@ -27,13 +20,54 @@ function identity(marker) { if (marker.state === 'migrated') {
  */
 export function createMigrationMarkerJournal(input) {
     const { root, database: db, authorityId, assertCurrent, assertAuthorized } = input;
+    const api = {};
+    const retainedJournal = { api, database: db };
+    const sourceIo = createMigrationJournalSyncIo(api, assertCurrent, () => { retainedJournalDatabases.add(retainedJournal); });
+    const invoke = sourceIo.invoke;
+    const randomUUID = ((...args) => invoke('uuid', journalSdk.randomUUID, args));
+    const lstatSync = ((...args) => invoke('stat', journalSdk.lstatSync, args));
+    const fstatSync = ((...args) => invoke('fd-stat', journalSdk.fstatSync, args));
+    const openSync = ((...args) => {
+        const flags = args[1], kind = typeof flags === 'number' && !(flags & (constants.O_WRONLY | constants.O_RDWR)) ? 'fd-open-read' : 'fd-open';
+        const fd = invoke(kind, journalSdk.openSync, args);
+        try {
+            invoke('fd-stat', journalSdk.fstatSync, [fd, { bigint: true }]);
+        }
+        catch (error) {
+            try {
+                invoke('fd-close', journalSdk.closeSync, [fd]);
+            }
+            catch (cleanup) {
+                throw new AggregateError([error, cleanup], 'migration_journal_open_cleanup', { cause: error });
+            }
+            throw error;
+        }
+        return fd;
+    });
+    const closeSync = ((...args) => invoke('fd-close', journalSdk.closeSync, args));
+    const mkdirSync = ((...args) => invoke('mkdir', journalSdk.mkdirSync, args));
+    const chmodSync = ((...args) => invoke('void', journalSdk.chmodSync, args));
+    const fchmodSync = ((...args) => invoke('void', journalSdk.fchmodSync, args));
+    const fsyncSync = ((...args) => invoke('void', journalSdk.fsyncSync, args));
+    const readFileSync = ((...args) => invoke('string', journalSdk.readFileSync, args));
+    const writeFileSync = ((...args) => invoke('void', journalSdk.writeFileSync, args));
+    const renameSync = ((...args) => invoke('rename-temp', journalSdk.renameSync, args));
+    const unlinkSync = ((...args) => invoke('unlink-temp', journalSdk.unlinkSync, args));
     const rootStat = lstatSync(root);
     if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || (rootStat.mode & 0o777) !== 0o755 || rootStat.blksize > 4096)
         throw Error('migration_publisher_identity');
     db.exec('CREATE TABLE IF NOT EXISTS migration_publication_intents(owner_key TEXT PRIMARY KEY,profile_id TEXT NOT NULL,marker_json TEXT NOT NULL,state TEXT NOT NULL,published INTEGER NOT NULL,charged_bytes INTEGER NOT NULL)');
     let busy = false;
-    function current() { synchronous(assertCurrent()); const actual = lstatSync(root); if (actual.isSymbolicLink() || !actual.isDirectory() || actual.dev !== rootStat.dev || actual.ino !== rootStat.ino || actual.uid !== rootStat.uid || (actual.mode & 0o777) !== 0o755)
+    function current() { sourceIo.invoke('current', () => undefined, []); const actual = lstatSync(root); if (actual.isSymbolicLink() || !actual.isDirectory() || actual.dev !== rootStat.dev || actual.ino !== rootStat.ino || actual.uid !== rootStat.uid || (actual.mode & 0o777) !== 0o755)
         throw Error('migration_publisher_identity'); }
+    function probe(path) { try {
+        return lstatSync(path);
+    }
+    catch (error) {
+        if (readOwnAtomicErrorCode(error) === 'ENOENT')
+            return undefined;
+        throw error;
+    } }
     function directory(path) { let s = probe(path); if (!s) {
         mkdirSync(path, { mode: 0o755 });
         chmodSync(path, 0o755);
@@ -47,20 +81,30 @@ export function createMigrationMarkerJournal(input) {
         if (s.isSymbolicLink() || !s.isFile() || s.uid !== rootStat.uid || s.nlink !== 1 || (s.mode & 0o777) !== 0o644 || s.size > 4096)
             throw Error('migration_publisher_identity');
         const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+        let value, failure;
         try {
             const actual = fstatSync(fd);
             if (actual.ino !== s.ino || actual.dev !== s.dev || actual.nlink !== 1 || actual.size > 4096)
                 throw Error('migration_publisher_identity');
-            return readFileSync(fd, 'utf8');
+            value = readFileSync(fd, 'utf8');
         }
-        finally {
+        catch (error) {
+            failure = { error };
+        }
+        try {
             closeSync(fd);
         }
+        catch (error) {
+            failure ??= { error };
+        }
+        if (failure)
+            throw failure.error;
+        return value;
     }
     function atomic(path, contents) {
         const existing = read(path);
         if (existing === contents) {
-            syncDirectoryTreeStrict(dirname(path));
+            syncDirectoryTreeStrict(dirname(path), { sourceContext: sourceIo.context });
             return;
         }
         const temp = join(dirname(path), '.migration-' + randomUUID() + '.tmp');
@@ -75,22 +119,26 @@ export function createMigrationMarkerJournal(input) {
             fd = undefined;
             renameSync(temp, path);
             renamed = true;
-            syncDirectoryTreeStrict(dirname(path));
+            syncDirectoryTreeStrict(dirname(path), { sourceContext: sourceIo.context });
         }
         catch (error) {
             settledBodyFailure = { error };
         }
-        {
-            if (fd !== undefined)
+        if (fd !== undefined) {
+            try {
                 closeSync(fd);
-            if (!renamed) {
-                try {
-                    unlinkSync(temp);
-                }
-                catch (error) {
-                    if (error.code !== 'ENOENT')
-                        throw error;
-                }
+            }
+            catch (error) {
+                settledBodyFailure ??= { error };
+            }
+        }
+        if (!renamed) {
+            try {
+                unlinkSync(temp);
+            }
+            catch (error) {
+                if (readOwnAtomicErrorCode(error) !== 'ENOENT')
+                    settledBodyFailure ??= { error };
             }
         }
         if (settledBodyFailure)
@@ -107,7 +155,7 @@ export function createMigrationMarkerJournal(input) {
             if (marker.state !== requested || marker.authorityId !== authorityId)
                 throw Error('migration_publisher_binding');
             current();
-            synchronous(assertAuthorized(token, marker));
+            sourceIo.invoke('void', assertAuthorized, [token, marker]);
             current();
             const ownerKey = canonicalVerificationJson({ profileId: marker.profileId, ownerKind: marker.ownerKind, ownerId: marker.ownerId });
             const effective = runVerificationTransaction(db, () => {
@@ -157,7 +205,7 @@ export function createMigrationMarkerJournal(input) {
             current();
             atomic(target, canonicalVerificationJson(effective));
             current();
-            syncDirectoryTreeStrict(root);
+            syncDirectoryTreeStrict(root, { sourceContext: sourceIo.context });
             runVerificationTransaction(db, () => { const row = db.prepare('SELECT marker_json FROM migration_publication_intents WHERE owner_key=?').get(ownerKey); if (row.marker_json !== canonicalVerificationJson(effective))
                 throw Error('migration_publisher_conflict'); db.prepare('UPDATE migration_publication_intents SET published=1 WHERE owner_key=?').run(ownerKey); });
             return effective;
@@ -166,5 +214,15 @@ export function createMigrationMarkerJournal(input) {
             busy = false;
         }
     }
-    return Object.freeze({ publishPending(marker, token) { return publish(marker, token, 'pending'); }, publishMigrated(marker, token) { return publish(marker, token, 'migrated'); } });
+    const activationClaims = createMainRootActivationClaimJournal({ database: db, authorityId, current });
+    const mainRootFamily = createMainRootFamilyJournal({ root, database: db, authorityId, current, directory, read, atomic, assertUnclaimed: activationClaims.assertMainRootFamilyUnclaimed, sync() { syncDirectoryTreeStrict(root, { sourceContext: sourceIo.context }); }, exclusive(work) { if (busy)
+            throw Error('migration_publisher_reentrant'); busy = true; try {
+            return work();
+        }
+        finally {
+            busy = false;
+        } } });
+    const methods = { ...mainRootFamily, ...activationClaims, closeMainRootFamily: sourceIo.close, assertMainRootFamilyPhysicalKnown: sourceIo.assertKnown, publishPending(marker, token) { return publish(marker, token, 'pending'); }, publishMigrated(marker, token) { return publish(marker, token, 'migrated'); } };
+    Object.assign(api, methods);
+    return Object.freeze(api);
 }

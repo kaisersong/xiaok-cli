@@ -1,3 +1,4 @@
+import { type AssistantActionDetails } from '../assistant/action-recommendation.js';
 import { type LoopHostSubject } from './loop-host-subject.js';
 import { type LoopBusinessContract } from './loop-application-contract.js';
 import { type PublishedArtifactSelection } from './published-artifact-selection.js';
@@ -23,6 +24,7 @@ export interface LoopAssistantCandidate {
     dedupeKey: string;
 }
 export interface LoopMorningRecommendation {
+    action?: AssistantActionDetails;
     title: string;
     reasonCode: string;
     evidenceRefs: readonly LoopCandidateEvidenceRef[];
@@ -90,6 +92,7 @@ export type LoopCandidateBody = {
     artifacts: readonly LoopArtifactDescriptor[];
 } | {
     kind: 'assistant-morning';
+    schemaVersion?: 2;
     recommendations: readonly LoopMorningRecommendation[];
     artifacts: readonly LoopArtifactDescriptor[];
 };

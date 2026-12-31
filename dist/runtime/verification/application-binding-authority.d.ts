@@ -1,4 +1,4 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import type { VerificationOwner } from './proof-authority.js';
 import { type createVerificationCompletionComposition } from './completion-composition.js';
 import { type ApplicationBindingReview } from './application-binding-review.js';

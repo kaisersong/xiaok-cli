@@ -19,5 +19,7 @@ export interface OwnerRetirementDependencies {
 }
 /** Isolate synchronous SQLite work so even a blocked read has a hard deadline. */
 export declare function readPendingTasks(dataRoot: string): Promise<PendingTasks>;
+/** The real dependencies retireOutdatedOwner uses; exported so callers can wrap individual steps (e.g. with a deadline). */
+export declare function defaultOwnerRetirementDependencies(): OwnerRetirementDependencies;
 /** Retire only an authenticated, independently verified owner; never its children. */
 export declare function retireOutdatedOwner(dataRoot: string, status: ActivityOwnerRetirementStatus, dependencies?: Partial<OwnerRetirementDependencies>): Promise<OwnerRetirementOutcome>;

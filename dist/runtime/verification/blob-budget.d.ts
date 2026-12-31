@@ -1,6 +1,6 @@
 import { type BlobTransactionWriteContext } from './blob-transaction-command-dispatch.js';
 import type { CapacityWriteContext } from './capacity-command.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 export declare function inspectBlobSharedWholeCommand(command: object, shared: object, database: Database): boolean;
 export declare function executeBlobSharedWholeCommand(command: object, context: object): void;
 export declare function inspectBlobSharedBatchCommand(command: object, shared: object, database: Database): Readonly<{

@@ -7,7 +7,6 @@ import { ToolRegistry, type RegistryOptions } from '../../src/ai/tools/index.js'
 import { createReadTool } from '../../src/ai/tools/read.js';
 import { createWriteTool } from '../../src/ai/tools/write.js';
 import { createEditTool } from '../../src/ai/tools/edit.js';
-import { createRenderUiTool } from '../../src/ai/tools/render-ui.js';
 import { MULTI_AGENT_TOOL_NAMES } from '../../src/ai/tools/multi-agent.js';
 import { DesktopCapabilityCatalog, type DesktopCapabilityDescriptor, type DesktopInvocationAuthority } from './desktop-multi-agent-capabilities.js';
 import type { DesktopAgentExecutionContext, DesktopMultiAgentService } from './desktop-multi-agent-service.js';
@@ -17,7 +16,7 @@ export interface DesktopToolOwnership {
   ownerId: string; slotKey: string; binding: 'builtin' | 'independent' | 'rootOnly' | 'custom'; verifiedReadOnly?: boolean;
   bindInvocation?(authority: Readonly<DesktopInvocationAuthority>): Tool['execute'];
 }
-const BUILTINS = new Set(['read', 'write', 'edit', 'bash', 'grep', 'glob', 'web_fetch', 'web_search', 'render_ui', 'install_skill', 'uninstall_skill', 'validate_skill']);
+const BUILTINS = new Set(['read', 'write', 'edit', 'bash', 'grep', 'glob', 'web_fetch', 'web_search', 'install_skill', 'uninstall_skill', 'validate_skill']);
 const PURE_READ_BUILTINS = new Set(['read', 'grep', 'glob']);
 const CONTROL_NAMES = new Set<string>(MULTI_AGENT_TOOL_NAMES);
 
@@ -137,7 +136,6 @@ export class DesktopToolCatalogBridge {
       case 'read': return createReadTool({ cwd: authority.cwd }).execute;
       case 'write': return createWriteTool({ cwd: authority.cwd }).execute;
       case 'edit': return createEditTool({ cwd: authority.cwd }).execute;
-      case 'render_ui': return createRenderUiTool({ cwd: authority.cwd }).execute;
       case 'bash': return (input, context) => tool.execute({ ...input, workdir: typeof input.workdir === 'string' ? resolve(authority.cwd, input.workdir) : authority.cwd }, context);
       case 'grep': case 'glob': return (input, context) => tool.execute({ ...input, path: typeof input.path === 'string' ? resolve(authority.cwd, input.path) : authority.cwd }, context);
       // These builtins have no workspace-specific construction closure. Global

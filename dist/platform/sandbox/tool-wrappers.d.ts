@@ -10,6 +10,8 @@ export interface SandboxToolWrapperOptions {
     onSandboxDenied?: SandboxDenialCallback;
 }
 type CompoundSandboxPreparation = (input: Readonly<Record<string, unknown>>, context?: ToolExecutionContext) => Promise<string | undefined>;
+/** A path scope is host wrapper authority, never a readOnly/name descriptor. */
+export declare function isScopedSandboxReadonlyTool(tool: Tool): boolean;
 /** Only first-party wrappers created below possess this port. A plugin property
  * named compoundPrepare is not consulted and cannot issue a preparation grant. */
 export declare function getCompoundSandboxPreparation(tool: Tool): CompoundSandboxPreparation | undefined;

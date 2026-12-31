@@ -7,6 +7,6 @@ export declare class ConversationActivityAttachedSources {
     stopWatch(_watchId: string): void;
     refreshGroup(workId: string, _changed?: boolean): Promise<void>;
     refreshProject(workId: string, _changed?: boolean): Promise<void>;
-    projectConnectionChanged(_status: 'connected' | 'disconnected' | 'reconnecting'): Promise<void>;
+    projectConnectionChanged(status: 'connected' | 'disconnected' | 'reconnecting'): Promise<void>;
     dispose(): void;
 }

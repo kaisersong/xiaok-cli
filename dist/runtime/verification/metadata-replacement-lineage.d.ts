@@ -1,4 +1,4 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import type { CapacityRecord, CapacityMetadataReplacementFacts, CapacityAttributionRecord, CapacityMetadataReplacementCommitResult } from './shared-capacity-ledger.js';
 export declare function assertMetadataReplacementFees(f: Readonly<CapacityMetadataReplacementFacts>): void;
 export declare function capacityRecordTuple(record: Readonly<CapacityRecord>): {

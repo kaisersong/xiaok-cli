@@ -65,6 +65,24 @@ function writeClaimFile(path, payload) {
         closeSync(fd);
     }
 }
+const KERNEL_IDENTITY = /^linux-proc-v1:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}:\d{1,32}$/;
+function encodeClaimIdentity(identity) {
+    if (!identity.startsWith('linux-proc-v1:'))
+        return identity;
+    if (!KERNEL_IDENTITY.test(identity))
+        throw new PluginLockFailClosedError('invalid kernel identity');
+    // Old clients reject a non-string instead of mistaking a new format for PID reuse.
+    return { version: 3, kernelStart: identity };
+}
+function decodeClaimIdentity(raw) {
+    if (typeof raw === 'string' && !raw.startsWith('linux-proc-v1:'))
+        return raw;
+    if (!raw || typeof raw !== 'object')
+        return;
+    const value = raw;
+    if (Object.keys(value).sort().join(',') === 'kernelStart,version' && value.version === 3 && typeof value.kernelStart === 'string' && KERNEL_IDENTITY.test(value.kernelStart))
+        return value.kernelStart;
+}
 function parseClaim(claimsDir, fileName) {
     const isChoosing = fileName.endsWith(CHOOSING_SUFFIX);
     const isSettled = fileName.endsWith(CLAIM_SUFFIX);
@@ -84,7 +102,8 @@ function parseClaim(claimsDir, fileName) {
     catch {
         throw new PluginLockFailClosedError(`corrupt claim ${fileName}`);
     }
-    if (typeof parsed.token !== 'string' || typeof parsed.pid !== 'number' || typeof parsed.startIdentity !== 'string') {
+    const startIdentity = decodeClaimIdentity(parsed.startIdentity);
+    if (typeof parsed.token !== 'string' || typeof parsed.pid !== 'number' || startIdentity === undefined) {
         throw new PluginLockFailClosedError(`invalid claim schema ${fileName}`);
     }
     const ticket = isSettled ? Number(fileName.split('-')[0]) : null;
@@ -95,7 +114,7 @@ function parseClaim(claimsDir, fileName) {
         fileName,
         token: parsed.token,
         ticket,
-        identity: { pid: parsed.pid, startIdentity: parsed.startIdentity },
+        identity: { pid: parsed.pid, startIdentity },
     };
 }
 export class PluginClaimLock {
@@ -115,8 +134,18 @@ export class PluginClaimLock {
         fsyncDir(this.claimsDir);
     }
     listClaims() {
+        let fileNames;
+        try {
+            fileNames = readdirSync(this.claimsDir);
+        }
+        catch (error) {
+            // Teardown or external removal can race a late lease cleanup: no directory means no claims.
+            if (error.code === 'ENOENT')
+                return [];
+            throw error;
+        }
         const claims = [];
-        for (const fileName of readdirSync(this.claimsDir).sort()) {
+        for (const fileName of fileNames.sort()) {
             const claim = parseClaim(this.claimsDir, fileName);
             if (claim)
                 claims.push(claim);
@@ -127,6 +156,8 @@ export class PluginClaimLock {
         const identity = this.deps.probeIdentity(claim.identity.pid);
         if (!identity)
             return false;
+        if (identity.startIdentity.startsWith('linux-proc-v1:') !== claim.identity.startIdentity.startsWith('linux-proc-v1:'))
+            throw new PluginLockFailClosedError('legacy process identity cannot be compared to kernel ticks');
         return identity.startIdentity === claim.identity.startIdentity;
     }
     /** Removes only claims proven dead; never a path a live owner may reuse. */
@@ -153,43 +184,59 @@ export class PluginClaimLock {
         const token = randomBytes(12).toString('hex');
         const choosingName = `${token}${CHOOSING_SUFFIX}`;
         writeClaimFile(join(this.claimsDir, choosingName), {
-            token, pid: self.pid, startIdentity: self.startIdentity, createdAt: this.deps.now(),
+            token, pid: self.pid, startIdentity: encodeClaimIdentity(self.startIdentity), createdAt: this.deps.now(),
         });
-        fsyncDir(this.claimsDir);
-        // Ticket selection: strictly after every settled ticket we can see.
-        const settledBefore = this.cleanupDeadClaims(this.listClaims())
-            .filter((c) => c.ticket !== null);
-        const ticket = settledBefore.reduce((max, c) => Math.max(max, c.ticket), 0) + 1;
-        const claimName = `${String(ticket).padStart(6, '0')}-${token}${CLAIM_SUFFIX}`;
-        renameSync(join(this.claimsDir, choosingName), join(this.claimsDir, claimName));
-        fsyncDir(this.claimsDir);
-        // Freeze the bounded predecessor cohort: only contenders that were already
-        // choosing when we settled. Newcomers must observe our ticket and queue
-        // behind it, so they can never starve us.
-        const cohort = new Set(this.cleanupDeadClaims(this.listClaims())
-            .filter((c) => c.ticket === null && c.token !== token)
-            .map((c) => c.token));
-        const startedAt = this.deps.now();
-        for (;;) {
-            const live = this.cleanupDeadClaims(this.listClaims());
-            const pendingCohort = live.filter((c) => c.ticket === null && cohort.has(c.token));
-            const settled = live.filter((c) => c.ticket !== null);
-            const smallest = settled.reduce((best, c) => (best === null || c.ticket < best.ticket ? c : best), null);
-            if (pendingCohort.length === 0 && smallest?.token === token) {
-                return { token, ticket, claimsDir: this.claimsDir };
+        try {
+            fsyncDir(this.claimsDir);
+            // Ticket selection: strictly after every settled ticket we can see.
+            const settledBefore = this.cleanupDeadClaims(this.listClaims())
+                .filter((c) => c.ticket !== null);
+            const ticket = settledBefore.reduce((max, c) => Math.max(max, c.ticket), 0) + 1;
+            const claimName = `${String(ticket).padStart(6, '0')}-${token}${CLAIM_SUFFIX}`;
+            renameSync(join(this.claimsDir, choosingName), join(this.claimsDir, claimName));
+            fsyncDir(this.claimsDir);
+            // Freeze the bounded predecessor cohort: only contenders that were already
+            // choosing when we settled. Newcomers must observe our ticket and queue
+            // behind it, so they can never starve us.
+            const cohort = new Set(this.cleanupDeadClaims(this.listClaims())
+                .filter((c) => c.ticket === null && c.token !== token)
+                .map((c) => c.token));
+            const startedAt = this.deps.now();
+            for (;;) {
+                const live = this.cleanupDeadClaims(this.listClaims());
+                const pendingCohort = live.filter((c) => c.ticket === null && cohort.has(c.token));
+                const settled = live.filter((c) => c.ticket !== null);
+                const smallest = settled.reduce((best, c) => (best === null || c.ticket < best.ticket ? c : best), null);
+                if (pendingCohort.length === 0 && smallest?.token === token) {
+                    return { token, ticket, claimsDir: this.claimsDir };
+                }
+                if (this.deps.now() - startedAt > this.acquireTimeoutMs) {
+                    this.releaseByToken(token);
+                    throw new PluginLockBusyError(smallest ? `ticket ${smallest.ticket}` : 'unknown');
+                }
+                await this.deps.sleep(this.pollIntervalMs);
             }
-            if (this.deps.now() - startedAt > this.acquireTimeoutMs) {
-                this.releaseByToken(token);
-                throw new PluginLockBusyError(smallest ? `ticket ${smallest.ticket}` : 'unknown');
-            }
-            await this.deps.sleep(this.pollIntervalMs);
+        }
+        catch (error) {
+            this.releaseByToken(token);
+            throw error;
         }
     }
     release(capability) {
         this.releaseByToken(capability.token);
     }
     releaseByToken(token) {
-        for (const fileName of readdirSync(this.claimsDir)) {
+        let fileNames;
+        try {
+            fileNames = readdirSync(this.claimsDir);
+        }
+        catch (error) {
+            // Teardown or external removal already released every claim in the directory.
+            if (error.code === 'ENOENT')
+                return;
+            throw error;
+        }
+        for (const fileName of fileNames) {
             if (!fileName.includes(token))
                 continue;
             try {

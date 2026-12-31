@@ -5,6 +5,8 @@ import { type KeyObject } from 'node:crypto';
 import { type AuthenticatedCompletionTransport } from './completion-transport.js';
 import type { ValidationMaterialAuthorizationClient, PreparedValidationMaterials } from './product-material-authorization.js';
 import type { HostIssuedMountPlan, IsolatedExecutionPort } from '../isolated-execution/execution-port.js';
+/** Fixed actual-transport metadata reader. A page limit is never a read grant. */
+export declare function readPublicationPageBytes(transport: object): number;
 export interface QualifiedExecutionFacts {
     authorityId: string;
     serviceEpoch: string;

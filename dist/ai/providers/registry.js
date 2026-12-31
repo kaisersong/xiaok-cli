@@ -1,8 +1,16 @@
+import { createDeepSeekFlashVariant, DEEPSEEK_BASE_URL } from './deepseek-models.js';
+import { findLegacyProviderModel } from './legacy-models.js';
+/** Explicitly maintained; the clock must never silently change user model access. */
+export const MODEL_CATALOG_YEAR = 2026;
+export const GLM_CODING_BASE_URL = 'https://open.bigmodel.cn/api/coding/paas/v4';
 function createKimiK3Variant(modelId, model = 'k3', label = 'Kimi K3') {
     return {
+        releaseYear: 2026,
         modelId,
         model,
         label,
+        outputModalities: ['text'],
+        purpose: 'generation',
         capabilities: ['tools', 'thinking'],
         runtimeOptions: {
             contextLimit: 262_144,
@@ -23,21 +31,9 @@ const PROVIDER_REGISTRY = {
         envPrefixes: ['OPENAI'],
         // contextLimit 逐个查证于 https://developers.openai.com/api/docs/models/<model>
         // 官方语义是「总窗口，含输入 + 输出 + reasoning tokens」。
-        defaultModel: {
-            modelId: 'openai-default',
-            model: 'gpt-4o',
-            label: 'GPT-4o',
-            capabilities: ['tools'],
-            runtimeOptions: { contextLimit: 128_000 },
-        },
+        defaultModel: { releaseYear: 2026, modelId: 'openai-default', model: 'gpt-5.5', label: 'GPT-5.5', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools'], runtimeOptions: { contextLimit: 1_050_000, reasoningEffort: 'medium' }, runtimeConstraints: { reasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh'] } },
         availableModels: [
-            { modelId: 'openai-gpt-5.5', model: 'gpt-5.5', label: 'GPT-5.5', capabilities: ['tools'], runtimeOptions: { contextLimit: 1_050_000, reasoningEffort: 'medium' }, runtimeConstraints: { reasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh'] } },
-            { modelId: 'openai-gpt-5', model: 'gpt-5', label: 'GPT-5', capabilities: ['tools'], runtimeOptions: { contextLimit: 400_000, reasoningEffort: 'medium' }, runtimeConstraints: { reasoningEfforts: ['minimal', 'low', 'medium', 'high'] } },
-            // 与 defaultModel 共享 wireModel，元数据必须逐字一致
-            { modelId: 'openai-gpt-4o', model: 'gpt-4o', label: 'GPT-4o', capabilities: ['tools'], runtimeOptions: { contextLimit: 128_000 } },
-            { modelId: 'openai-gpt-4.1', model: 'gpt-4.1', label: 'GPT-4.1', capabilities: ['tools'], runtimeOptions: { contextLimit: 1_047_576 } },
-            { modelId: 'openai-o4-mini', model: 'o4-mini', label: 'o4-mini', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 200_000 } },
-            { modelId: 'openai-o3', model: 'o3', label: 'o3', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 200_000 } },
+            { releaseYear: 2026, modelId: 'openai-gpt-5.5', model: 'gpt-5.5', label: 'GPT-5.5', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools'], runtimeOptions: { contextLimit: 1_050_000, reasoningEffort: 'medium' }, runtimeConstraints: { reasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh'] } },
         ],
     },
     anthropic: {
@@ -47,16 +43,16 @@ const PROVIDER_REGISTRY = {
         baseUrl: 'https://api.anthropic.com',
         envPrefixes: ['ANTHROPIC', 'CLAUDE'],
         defaultModel: {
+            releaseYear: 2026,
             modelId: 'anthropic-default',
             model: 'claude-opus-4-7',
             label: 'Claude Opus 4.7',
-            capabilities: ['tools'],
+            outputModalities: ['text'], purpose: 'generation', capabilities: ['tools'],
         },
         availableModels: [
-            { modelId: 'anthropic-claude-opus-4-7', model: 'claude-opus-4-7', label: 'Claude Opus 4.7', capabilities: ['tools'] },
-            { modelId: 'anthropic-claude-opus-4-6', model: 'claude-opus-4-6', label: 'Claude Opus 4.6', capabilities: ['tools'] },
-            { modelId: 'anthropic-claude-sonnet-4-6', model: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', capabilities: ['tools'] },
-            { modelId: 'anthropic-claude-haiku-4-5', model: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', capabilities: ['tools'] },
+            { releaseYear: 2026, modelId: 'anthropic-claude-opus-4-7', model: 'claude-opus-4-7', label: 'Claude Opus 4.7', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools'] },
+            { releaseYear: 2026, modelId: 'anthropic-claude-opus-4-6', model: 'claude-opus-4-6', label: 'Claude Opus 4.6', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools'] },
+            { releaseYear: 2026, modelId: 'anthropic-claude-sonnet-4-6', model: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools'] },
         ],
     },
     kimi: {
@@ -67,45 +63,32 @@ const PROVIDER_REGISTRY = {
         envPrefixes: ['KIMI'],
         defaultModel: createKimiK3Variant('kimi-default'),
         availableModels: [
+            // Coding Plan IDs (not the open-platform kimi-k3.1-pro IDs).
+            // https://www.kimi.com/code/docs/en/kimi-code/models.html (2026-10-31).
+            // Keep a 256K default; the optional 1M ceiling requires an entitled plan.
+            { ...createKimiK3Variant('kimi-k3.1-pro', 'k3.1-pro', 'Kimi K3.1 Pro'), capabilities: ['tools', 'thinking', 'image_in'] },
+            { ...createKimiK3Variant('kimi-k3.1-pro-highspeed', 'k3.1-pro-highspeed', 'Kimi K3.1 Pro Highspeed'), capabilities: ['tools', 'thinking', 'image_in'] },
             createKimiK3Variant('kimi-k3'),
             createKimiK3Variant('kimi-k3-256k', 'k3-256k', 'Kimi K3 256K'),
-            { modelId: 'kimi-for-coding', model: 'kimi-for-coding', label: 'Kimi for Coding', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 262_144 } },
+            // K2.8 Preview upgrades the existing wire in place (official model docs, 2026-11-03).
+            // https://www.kimi.com/code/docs/en/kimi-code/models.html
+            { releaseYear: 2026, modelId: 'kimi-for-coding', model: 'kimi-for-coding', label: 'Kimi K2.8 Preview', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_048_576, reasoningEffort: 'high' }, runtimeConstraints: { maxContextLimit: 1_048_576, reasoningEfforts: ['low', 'high', 'max'] } },
             // k2.6 / k2.5 只在开放平台 endpoint 上有效；k2.5 官方公告 8/31 下线。
             // 262,144 来自官方定价页给出的精确整数（非按 "256k" 推断）。
-            { modelId: 'kimi-k2.6', model: 'kimi-k2.6', label: 'Kimi K2.6', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 262_144 } },
-            { modelId: 'kimi-k2.5', model: 'kimi-k2.5', label: 'Kimi K2.5', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 262_144 } },
+            { releaseYear: 2026, modelId: 'kimi-k2.6', model: 'kimi-k2.6', label: 'Kimi K2.6', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 262_144 } },
+            { releaseYear: 2026, modelId: 'kimi-k2.5', model: 'kimi-k2.5', label: 'Kimi K2.5', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 262_144 } },
         ],
     },
     deepseek: {
         id: 'deepseek',
         label: 'DeepSeek',
         protocol: 'openai_legacy',
-        baseUrl: 'https://api.deepseek.com/v1',
+        baseUrl: DEEPSEEK_BASE_URL,
         envPrefixes: ['DEEPSEEK'],
-        // 官方 wire model `deepseek-flash` 即 DeepSeek-V4.1-Flash-1017（MODEL VERSION，
-        // https://api-docs.deepseek.com/quick_start/pricing/，2026-10-18 查证）；定价页
-        // 将其置于首位，xiaok 以其为默认。1M 上下文，工具、思考（默认开，可关闭）、
-        // 图片输入（Vision ✓，此前的 Flash 系列仅 vision-exp 支持图片）。
-        // 与下方 availableModels 的 deepseek-flash 条目共享 wireModel，元数据必须
-        // 逐字一致，否则 resolveProviderModelVariant 会抛 MODEL_VARIANT_AMBIGUOUS。
-        defaultModel: {
-            modelId: 'deepseek-default',
-            model: 'deepseek-flash',
-            label: 'DeepSeek V4.1 Flash',
-            capabilities: ['tools', 'thinking', 'image_in'],
-            runtimeOptions: { contextLimit: 1_000_000 },
-        },
+        defaultModel: createDeepSeekFlashVariant('deepseek-default'),
         availableModels: [
-            { modelId: 'deepseek-flash', model: 'deepseek-flash', label: 'DeepSeek V4.1 Flash', capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_000_000 } },
-            // 官方 pricing 脚注(1)：legacy 名字 deepseek-v4-flash 与
-            // deepseek-v4-flash-vision-exp 的对应模型已退役，请求仍受理，但由
-            // DeepSeek-V4.1-Flash-1017 服务并按 Flash 价格计费；保留条目让存量
-            // 配置无需迁移即可解析。expires-on-0910 为 2026-09-10 版本的临时
-            // preview ID（现在同样由 1017 服务）。
-            { modelId: 'deepseek-v4.1-flash-expires-on-0910', model: 'deepseek-v4.1-flash-expires-on-0910', label: 'DeepSeek V4.1 Flash Preview (0910)', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 1_000_000 } },
-            { modelId: 'deepseek-v4-flash-vision-exp', model: 'deepseek-v4-flash-vision-exp', label: 'DeepSeek V4 Flash Vision Exp', capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_000_000 } },
-            { modelId: 'deepseek-v4-pro', model: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 1_000_000 } },
-            { modelId: 'deepseek-v4-flash', model: 'deepseek-v4-flash', label: 'DeepSeek V4 Flash', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 1_000_000 } },
+            createDeepSeekFlashVariant('deepseek-flash'),
+            { releaseYear: 2026, modelId: 'deepseek-v4-pro', model: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 1_000_000 } },
         ],
     },
     glm: {
@@ -116,30 +99,35 @@ const PROVIDER_REGISTRY = {
         envPrefixes: ['GLM'],
         // contextLimit 逐个查证于 https://docs.bigmodel.cn/cn/guide/start/model-overview
         defaultModel: {
+            releaseYear: 2026,
             modelId: 'glm-default',
             model: 'GLM-5.2',
             label: 'GLM 5.2',
-            capabilities: ['tools'],
+            outputModalities: ['text'], purpose: 'generation', capabilities: ['tools'],
             runtimeOptions: { contextLimit: 1_000_000 },
         },
         availableModels: [
+            {
+                releaseYear: 2026, modelId: 'glm-5.4', model: 'glm-5.4', label: 'GLM 5.4',
+                outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking', 'image_in'],
+                runtimeOptions: { contextLimit: 1_000_000 },
+                catalogBaseUrls: [GLM_CODING_BASE_URL, 'https://api.z.ai/api/coding/paas/v4'],
+            },
             // GLM-5.3-Flash（https://docs.z.ai/guides/vlm/glm-5.3-flash，2026-08-26 查证）：
             // 官方 wire model 为全小写 `glm-5.3-flash`；1M 上下文，原生多模态，
             // 支持工具调用且思考始终开启。reasoning_effort 支持 low/high/max，厂商推荐 max，xiaok 默认中档 high。
-            { modelId: 'glm-5.3-flash', model: 'glm-5.3-flash', label: 'GLM 5.3 Flash', capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_048_576, reasoningEffort: 'high' }, runtimeConstraints: { reasoningEfforts: ['low', 'high', 'max'] } },
+            { releaseYear: 2026, modelId: 'glm-5.3-flash', model: 'glm-5.3-flash', label: 'GLM 5.3 Flash', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_048_576, reasoningEffort: 'high' }, runtimeConstraints: { reasoningEfforts: ['low', 'high', 'max'] } },
             // GLM-5.3（https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3，2026-08-16 查证）：
             // 与 GLM-5.2 同底座，纯 post-training 提升。1M 上下文窗口，128K 最大输出。
             // 思考功能始终启用，不支持 thinking.type: disabled；reasoning_effort 仅
             // low/high/max 三档，厂商默认 max；xiaok 默认中档 high（与 5.2 及以下版本不同，那些没有思考控制）。
-            { modelId: 'glm-5.3', model: 'GLM-5.3', label: 'GLM 5.3', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 1_048_576, reasoningEffort: 'high' }, runtimeConstraints: { reasoningEfforts: ['low', 'high', 'max'] } },
+            { releaseYear: 2026, modelId: 'glm-5.3', model: 'GLM-5.3', label: 'GLM 5.3', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking'], runtimeOptions: { contextLimit: 1_048_576, reasoningEffort: 'high' }, runtimeConstraints: { reasoningEfforts: ['low', 'high', 'max'] } },
             // 与 defaultModel 共享 wireModel，元数据必须逐字一致，否则
             // resolveProviderModelVariant 会抛 MODEL_VARIANT_AMBIGUOUS。
-            { modelId: 'glm-5.2', model: 'GLM-5.2', label: 'GLM 5.2', capabilities: ['tools'], runtimeOptions: { contextLimit: 1_000_000 } },
-            { modelId: 'glm-5.1', model: 'GLM-5.1', label: 'GLM 5.1', capabilities: ['tools'], runtimeOptions: { contextLimit: 200_000 } },
-            { modelId: 'glm-5', model: 'GLM-5', label: 'GLM 5', capabilities: ['tools'], runtimeOptions: { contextLimit: 200_000 } },
-            { modelId: 'glm-5-turbo', model: 'GLM-5-Turbo', label: 'GLM 5 Turbo', capabilities: ['tools'], runtimeOptions: { contextLimit: 200_000 } },
-            { modelId: 'glm-4.7', model: 'GLM-4.7', label: 'GLM 4.7', capabilities: ['tools'], runtimeOptions: { contextLimit: 200_000 } },
-            { modelId: 'glm-4.5', model: 'glm-4.5', label: 'GLM 4.5', capabilities: ['tools'], runtimeOptions: { contextLimit: 128_000 } },
+            { releaseYear: 2026, modelId: 'glm-5.2', model: 'GLM-5.2', label: 'GLM 5.2', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools'], runtimeOptions: { contextLimit: 1_000_000 } },
+            { releaseYear: 2026, modelId: 'glm-5.1', model: 'GLM-5.1', label: 'GLM 5.1', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools'], runtimeOptions: { contextLimit: 200_000 } },
+            { releaseYear: 2026, modelId: 'glm-5', model: 'GLM-5', label: 'GLM 5', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools'], runtimeOptions: { contextLimit: 200_000 } },
+            { releaseYear: 2026, modelId: 'glm-5-turbo', model: 'GLM-5-Turbo', label: 'GLM 5 Turbo', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools'], runtimeOptions: { contextLimit: 200_000 } },
         ],
     },
     minimax: {
@@ -152,35 +140,32 @@ const PROVIDER_REGISTRY = {
         // 支持 tool use 与 interleaved thinking）。contextLimit 为官方固定值 1,000,000
         // （https://platform.minimax.io/docs/guides/text-generation，无分档条件）。
         defaultModel: {
+            releaseYear: 2026,
             modelId: 'minimax-default',
             model: 'MiniMax-M3',
             label: 'MiniMax M3',
-            capabilities: ['tools', 'thinking', 'image_in'],
+            outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking', 'image_in'],
             runtimeOptions: { contextLimit: 1_000_000 },
         },
         availableModels: [
-            { modelId: 'minimax-m3', model: 'MiniMax-M3', label: 'MiniMax M3', capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_000_000 } },
+            { releaseYear: 2026, modelId: 'minimax-m3', model: 'MiniMax-M3', label: 'MiniMax M3', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_000_000 } },
         ],
     },
     gemini: {
         id: 'gemini',
         label: 'Gemini',
-        protocol: 'openai_responses',
+        protocol: 'openai_legacy',
         baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
         envPrefixes: ['GEMINI'],
-        // contextLimit 来自 https://ai.google.dev/gemini-api/docs/models/gemini-2.5-pro
-        // 与 .../gemini-2.5-flash（两者同为 1,048,576，无 tier 门槛）。
+        // 2026-02-19 release; official model page publishes the exact input limit.
+        // https://ai.google.dev/gemini-api/docs/models/gemini-3.1-pro-preview
         defaultModel: {
-            modelId: 'gemini-default',
-            model: 'gemini-2.5-pro',
-            label: 'Gemini 2.5 Pro',
-            capabilities: ['tools', 'thinking', 'image_in'],
-            runtimeOptions: { contextLimit: 1_048_576 },
+            releaseYear: 2026,
+            modelId: 'gemini-default', model: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview',
+            outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_048_576 },
         },
         availableModels: [
-            // 与 defaultModel 共享 wireModel，元数据必须逐字一致
-            { modelId: 'gemini-2.5-pro', model: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_048_576 } },
-            { modelId: 'gemini-2.5-flash', model: 'gemini-2.5-flash-preview-05-20', label: 'Gemini 2.5 Flash', capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_048_576 } },
+            { releaseYear: 2026, modelId: 'gemini-3.1-pro-preview', model: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview', outputModalities: ['text'], purpose: 'generation', capabilities: ['tools', 'thinking', 'image_in'], runtimeOptions: { contextLimit: 1_048_576 } },
         ],
     },
 };
@@ -190,6 +175,8 @@ export function getProviderProfile(providerId) {
 function variantMetadataKey(variant) {
     return JSON.stringify({
         capabilities: [...(variant.capabilities ?? [])].sort(),
+        outputModalities: [...(variant.outputModalities ?? [])].sort(),
+        purpose: variant.purpose ?? null,
         runtimeOptions: {
             contextLimit: variant.runtimeOptions?.contextLimit ?? null,
             reasoningEffort: variant.runtimeOptions?.reasoningEffort ?? null,
@@ -200,7 +187,7 @@ function variantMetadataKey(variant) {
         },
     });
 }
-const METADATA_FIELDS = ['capabilities', 'runtimeOptions', 'runtimeConstraints'];
+const METADATA_FIELDS = ['capabilities', 'outputModalities', 'purpose', 'runtimeOptions', 'runtimeConstraints'];
 /**
  * 指出重复 wireModel 的哪些字段真正不一致。没有这个，守卫在 CI 变红后
  * 还要人工逐行 diff registry 才能找到漏改的那一处。
@@ -220,7 +207,7 @@ export function resolveProviderModelVariant(profile, wireModel) {
         .sort((left, right) => (left.modelId.localeCompare(right.modelId)
         || left.label.localeCompare(right.label)));
     if (matches.length <= 1)
-        return matches[0];
+        return matches[0] ?? findLegacyProviderModel(profile.id, wireModel);
     const metadataKeys = new Set(matches.map(variantMetadataKey));
     if (metadataKeys.size > 1) {
         const ids = matches.map((variant) => variant.modelId).join(', ');
@@ -254,7 +241,7 @@ export function findCatalogModel(profile, modelId, wireModel) {
         return exact;
     const byWire = variants.filter((variant) => variant.model === wireModel);
     if (byWire.length === 0)
-        return undefined;
+        return findLegacyProviderModel(profile.id, wireModel);
     // 元数据不一致时无法确定该采用哪一条，退化为未命中。
     if (new Set(byWire.map(variantMetadataKey)).size > 1)
         return undefined;
@@ -267,4 +254,16 @@ export function getProviderModelVariant(providerId, wireModel) {
 }
 export function listProviderProfiles() {
     return Object.values(PROVIDER_REGISTRY);
+}
+/** Catalog choices use the configured transport. Explicit model names still work as supplied. */
+export function getAvailableProviderModels(profile, provider) {
+    let endpoint;
+    if (provider?.type === 'first_party' && provider.protocol === profile.protocol) {
+        const baseUrl = provider.baseUrl ?? profile.baseUrl;
+        const url = baseUrl ? URL.parse(baseUrl) : null;
+        if (url)
+            endpoint = url.href.replace(/\/$/, '');
+    }
+    return profile.availableModels?.filter(variant => !variant.catalogBaseUrls
+        || (endpoint !== undefined && variant.catalogBaseUrls.includes(endpoint)));
 }

@@ -1,5 +1,5 @@
 import type { CapacityWriteContext, PreparedCapacityCommandFacts } from '../verification/capacity-command.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import type { ValidationMaterialReview } from '../verification/product-material-authorization.js';
 import { type createVerificationBlobBudget, type BlobReservationProposal } from '../verification/blob-budget.js';
 import type { HostIssuedMountPlan, ExecutionCommand } from './execution-port.js';

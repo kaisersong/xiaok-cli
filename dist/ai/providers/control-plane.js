@@ -1,3 +1,4 @@
+import { isKimiCodingRuntimeModel } from './kimi-models.js';
 import { getSupportedModelReasoningEfforts } from './model-reasoning-effort.js';
 import { normalizeConfig } from './normalize.js';
 import { findCatalogModel, getProviderProfile } from './registry.js';
@@ -15,7 +16,7 @@ export class MissingProviderApiKeyError extends Error {
         this.providerId = providerId;
     }
 }
-export function resolveRuntimeModelBinding(rawConfig, requestedModelId) {
+export function resolveRuntimeModelBinding(rawConfig, requestedModelId, requireApiKey = true) {
     const config = normalizeConfig(rawConfig);
     const { modelId, providerId, modelEntry, providerConfig } = resolveConfiguredModelBinding(config, requestedModelId);
     const providerProfile = getProviderProfile(providerId);
@@ -29,7 +30,7 @@ export function resolveRuntimeModelBinding(rawConfig, requestedModelId) {
     const catalogModel = providerConfig.type === 'first_party'
         ? findCatalogModel(providerProfile, modelId, wireModel)
         : undefined;
-    if (!transport.apiKey && providerConfig.type !== 'custom') {
+    if (requireApiKey && !transport.apiKey && providerConfig.type !== 'custom') {
         const envHint = (providerProfile?.envPrefixes[0] ?? providerId.toUpperCase()).toUpperCase();
         throw new MissingProviderApiKeyError(providerId, envHint);
     }
@@ -37,25 +38,31 @@ export function resolveRuntimeModelBinding(rawConfig, requestedModelId) {
         throw new Error('custom 模型需要配置 baseUrl。请运行: xiaok config set model custom --base-url <url>');
     }
     const catalogRuntimeModel = providerId === 'kimi'
-        && (catalogModel?.model === 'k3' || catalogModel?.model === 'k3-256k')
+        && isKimiCodingRuntimeModel(catalogModel?.model)
         && (providerConfig.protocol !== 'openai_legacy'
             || !isOfficialKimiK3OpenAIEndpoint(transport.baseUrl))
         ? undefined
         : catalogModel;
-    const acceptsConfiguredRuntimeOptions = providerId !== 'kimi' || ((wireModel === 'k3' || wireModel === 'k3-256k')
+    const acceptsConfiguredRuntimeOptions = providerId !== 'kimi' || (isKimiCodingRuntimeModel(wireModel)
         && providerConfig.protocol === 'openai_legacy'
         && isOfficialKimiK3OpenAIEndpoint(transport.baseUrl));
-    const configuredRuntimeOptions = acceptsConfiguredRuntimeOptions
+    // New catalog selections copy K2.8 vision metadata as well as runtime options.
+    // An effort alone is not an opt-in: master ignored saved alias options (issue195).
+    const legacyCodingAlias = providerId === 'kimi' && wireModel === 'kimi-for-coding'
+        && !modelEntry.capabilities?.includes('image_in');
+    const configuredRuntimeOptions = acceptsConfiguredRuntimeOptions && !legacyCodingAlias
         ? modelEntry.runtimeOptions
         : undefined;
     const { runtimeOptions } = resolveModelRuntimeOptions({
         protocol: providerConfig.protocol,
         baseUrl: transport.baseUrl,
         wireModel,
-        catalogOptions: catalogRuntimeModel?.runtimeOptions,
+        catalogOptions: legacyCodingAlias && catalogModel
+            ? { contextLimit: 262_144 }
+            : catalogRuntimeModel?.runtimeOptions,
         catalogConstraints: catalogRuntimeModel?.runtimeConstraints,
         configuredOptions: configuredRuntimeOptions,
-        reasoningEfforts: getSupportedModelReasoningEfforts({ providerId, providerType: providerConfig.type, protocol: providerConfig.protocol, wireModel, baseUrl: transport.baseUrl }),
+        reasoningEfforts: legacyCodingAlias ? [] : getSupportedModelReasoningEfforts({ providerId, providerType: providerConfig.type, protocol: providerConfig.protocol, wireModel, baseUrl: transport.baseUrl }),
     });
     return {
         providerId,
@@ -75,7 +82,7 @@ export function resolveRuntimeModelBinding(rawConfig, requestedModelId) {
         // 的 custom provider 拿到的是官方 profile，但运行在自己 baseUrl 上的模型
         // 不能继承官方能力（评审 P2 #4）——custom 无显式声明时按保守空集。
         capabilities: modelEntry.capabilities
-            ?? catalogModel?.capabilities
+            ?? (legacyCodingAlias && catalogModel ? ['tools', 'thinking'] : catalogModel?.capabilities)
             ?? (providerConfig.type === 'first_party'
                 ? providerProfile?.defaultModel.capabilities ?? []
                 : []),

@@ -12,7 +12,6 @@ import { registerInitCommands } from '../../src/commands/init.js';
 import { registerPrCommands } from '../../src/commands/pr.js';
 import { registerReviewCommands } from '../../src/commands/review.js';
 import { registerTranscriptCommands } from '../../src/commands/transcript.js';
-import { registerYZJCommands } from '../../src/commands/yzj.js';
 
 describe('CLI help positioning', () => {
   it('keeps the root CLI description aligned with the task-delivery positioning', () => {
@@ -34,7 +33,6 @@ describe('CLI help positioning', () => {
     registerReviewCommands(program);
     registerTranscriptCommands(program);
     registerChatCommands(program);
-    registerYZJCommands(program);
 
     const descriptions = Object.fromEntries(
       program.commands.map((command) => [command.name(), command.description()]),
@@ -52,7 +50,6 @@ describe('CLI help positioning', () => {
       review: '汇总当前工作区改动，生成交付前评审概览',
       transcript: '分析会话 transcript，检查交互与执行质量',
       chat: '启动 AI skill 任务交付工作台（默认命令）',
-      yzjchannel: '连接云之家 IM channel 网关',
     });
     expect(helpText).toContain('启动 AI skill 任务交付工作台（默认命令）');
     expect(helpText).not.toContain('启动 AI 编程助手');

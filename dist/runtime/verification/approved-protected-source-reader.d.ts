@@ -1,4 +1,4 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type createVerificationCompletionComposition } from './completion-composition.js';
 import { type createApprovedSourceCapabilities } from './approved-source-capabilities.js';
 import { type createProtectedRunLedger } from './protected-run-ledger.js';

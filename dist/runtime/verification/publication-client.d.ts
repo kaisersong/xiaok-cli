@@ -59,6 +59,15 @@ export declare function createPublicationClient(input: {
     transport: ReturnType<typeof createAuthenticatedControllerClient>['publicationTransport'];
 }): Readonly<{
     readPayload: (raw: Readonly<OwnerPublicationObservation>, signal?: AbortSignal) => Promise<Readonly<PublishedPayload>>;
+    /** Compatibility composition; each page keeps the original guarded reader.
+     * This observation is not an atomic transaction or a local write grant. */
+    readCurrentPayload(signal?: AbortSignal): Promise<Readonly<{
+        observation: Readonly<OwnerPublicationObservation>;
+        payload: null;
+    }> | Readonly<{
+        observation: Readonly<OwnerPublicationObservation>;
+        payload: Readonly<PublishedPayload>;
+    }>>;
     prepareRequest(requestId: string, signal?: AbortSignal): Promise<Readonly<PublicationChallenge>>;
     lookupRequest(requestId: string, signal?: AbortSignal): Promise<Readonly<{
         state: "absent";

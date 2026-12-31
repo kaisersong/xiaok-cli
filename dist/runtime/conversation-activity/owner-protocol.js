@@ -1,4 +1,4 @@
-import { chmodPrivateActivityFile } from './storage-permissions.js';
+import { chmodPrivateActivityFile, writePrivateActivityFile } from './storage-permissions.js';
 import { ACTIVITY_STORAGE_NAMES } from './storage-permissions.js';
 import { createPrivateActivityDirectory } from './storage-permissions.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 export const ACTIVITY_OWNER_PROTOCOL = 1;
 /** Bump whenever activityOwnerConfigDigest (or anything else a client compares) changes, so older owners take the retire path instead of surfacing activity_owner_config_mismatch.
  *  1 = unversioned (1.5.11); 2 = #23; 3 = digest ignores managedSources[*].env (#26). */
-export const ACTIVITY_OWNER_GENERATION = 3;
+export const ACTIVITY_OWNER_GENERATION = 4;
 export const ACTIVITY_REQUEST_BYTES = 256 * 1024;
 export const ACTIVITY_RESPONSE_BYTES = 4 * 1024 * 1024;
 /** A new per-root protocol; never reuses the legacy reminder daemon socket. */
@@ -47,15 +47,19 @@ export function readActivityOwnerCredentials(address) {
  * silently and are never overwritten by a competing startup. */
 export function createActivityOwnerCredentials(address) {
     const temporary = `${address.credentialsPath}.${randomBytes(12).toString('hex')}.tmp`;
-    const fd = openSync(temporary, 'wx', 0o600);
     const value = { version: 1, rootHash: address.rootHash, user: randomBytes(32).toString('hex'), producer: randomBytes(32).toString('hex') };
-    try {
-        chmodPrivateActivityFile(temporary);
-        writeFileSync(fd, JSON.stringify(value));
-        fsyncSync(fd);
-    }
-    finally {
-        closeSync(fd);
+    if (process.platform === 'win32')
+        writePrivateActivityFile(temporary, JSON.stringify(value), true);
+    else {
+        const fd = openSync(temporary, 'wx', 0o600);
+        try {
+            chmodPrivateActivityFile(temporary);
+            writeFileSync(fd, JSON.stringify(value));
+            fsyncSync(fd);
+        }
+        finally {
+            closeSync(fd);
+        }
     }
     try {
         linkSync(temporary, address.credentialsPath);

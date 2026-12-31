@@ -1,4 +1,4 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 export declare function assertAuthorityBlobBudgetAuthority(budget: object, authority: object): void;
 export declare function readInstalledAuthorityBlobPool(authority: object): Readonly<{
     database: Database;

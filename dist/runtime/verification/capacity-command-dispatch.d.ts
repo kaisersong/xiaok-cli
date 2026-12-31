@@ -1,4 +1,4 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import type { CapacityWriteContext, PreparedCapacityCommandFacts } from './capacity-command.js';
 /** Closed, compiled dispatch. Adding a producer requires its original private
  * issuer and a fixed handler; callers cannot register handlers or SQL. */

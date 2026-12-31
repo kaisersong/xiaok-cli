@@ -7,7 +7,6 @@ import {readNativeLookupRows,readNativeJournalLength,readNativeLookupSubjects,re
 import { waitForTerminalCursorReport } from '../ui/terminal-cursor.js';
 import { confirmChatPermission } from './chat-permission.js';
 import { getResumeHistoryMessages } from '../ui/resume-history.js';
-import { normalizeAllowedSenders, SENDER_ALLOWLIST_MIGRATION } from '../channels/sender-allowlist.js';
 import {parseIntentReceiverCommand,intentReceiverHelp} from './chat-intent-receiver.js';
 import {createIntentReceiverPublicationHost} from '../runtime/intent-delegation/receiver-publication-host.js';
 import {parseIntentVerificationCommand,readIntentVerificationSelectionFile,intentVerificationHelp} from './chat-intent-verification.js';
@@ -186,11 +185,6 @@ import {
 import type { IntentLedgerRecord, SessionIntentLedger } from '../runtime/intent-delegation/types.js';
 import type {StoredSessionSnapshot} from '../ai/runtime/session-store/stored-snapshot-types.js';
 import type {NormalizedStoredSessionIntentLedger} from '../runtime/intent-delegation/stored-intent-clone.js';
-import { EmbeddedYZJChannel } from '../channels/embedded-yzj.js';
-import { selectYZJChannel } from '../ui/channel-selector.js';
-import { resolveYZJConfig } from '../channels/yzj.js';
-import { YZJTransport } from '../channels/yzj-transport.js';
-import { InMemoryApprovalStore } from '../channels/approval-store.js';
 import {
   isOfficialKimiK3OpenAIEndpoint,
   resolveModelRuntimeOptions,
@@ -1373,9 +1367,6 @@ async function runChat(initialInput: string | undefined, opts: ChatOptions): Pro
 
 
 
-  // 嵌入式 channel 管理
-  const embeddedChannels: EmbeddedYZJChannel[] = [];
-  const embeddedApprovalStore = new InMemoryApprovalStore();
 
   let interactiveBashActive = false;
   const registryFactory = createPlatformRegistryFactory({
@@ -1434,9 +1425,6 @@ async function runChat(initialInput: string | undefined, opts: ChatOptions): Pro
         prompt: (toolName, toolInput, signal) => showPermissionPrompt(toolName, toolInput, {
           transcriptLogger, renderer: replRenderer, permissionMode: permissionManager.getMode(), signal,
         }),
-        race: embeddedChannels.length > 0
-          ? tuiDecide => embeddedChannels[0]!.makeOnPrompt(tuiDecide)(name, input)
-          : undefined,
         addAllowRule: (scope, rule) => addAllowRule(scope, rule, cwd),
         addSessionRule: rule => permissionManager.addSessionRule(rule),
       }));
@@ -1588,7 +1576,6 @@ async function runChat(initialInput: string | undefined, opts: ChatOptions): Pro
     await settle([
       () => verificationClient?.dispose(), () => registry.dispose(), () => transcriptLogger.close(),
       () => platform.dispose(), () => disposeModelAdapter(adapter), () => memoryStore.close?.(),
-      ...embeddedChannels.map(channel => () => channel.cleanup()),
     ]);
     if (errors.length) throw new AggregateError(errors, 'chat_resource_cleanup_unconfirmed');
   };
@@ -4620,50 +4607,6 @@ async function runChat(initialInput: string | undefined, opts: ChatOptions): Pro
         skillDebugEnabled = !skillDebugEnabled;
       }
       writeCommandOutput(trimmed, `Skill debug mode: ${skillDebugEnabled ? 'ON' : 'OFF'}\n每次输入将显示 stage 分析（intent、context 检查、耗时预估）。\n\n`);
-      return 'continue';
-    }
-
-    if (trimmed === '/yzjchannel') {
-      if(intentVerificationDefinition||readNativeJournalLength(sessionStore.getIntentNativeLedgerSync(sessionId)?.nativeContracts)){writeCommandOutput(trimmed,'intent_native_execution_current_required：此原 Intent 会话不能开启未绑定的后台模型入口。\n');return 'continue';}
-      if (productObservation) { writeCommandOutput(trimmed, 'SOL_PI_CHANNEL_NOT_READY：观察归档仅限当前本地会话；外部通道请退出后新建普通会话。\n'); return 'continue'; }
-      if (embeddedChannels.length > 0) {
-        writeCommandOutput(trimmed, '已有活跃的云之家 channel，请先关闭当前 chat 进程再重新连接。\n\n');
-        return 'continue';
-      }
-      const yzjConfig = (() => {
-        try {
-          return resolveYZJConfig(config);
-        } catch {
-          writeCommandOutput(trimmed, 'YZJ 未配置，请先运行 xiaok yzjchannel config set-webhook-url <url>\n\n');
-          return null;
-        }
-      })();
-      if (!yzjConfig) return 'continue';
-
-      const namedChannels = config.channels?.yzj?.namedChannels ?? [];
-      const selectedChannel = await selectYZJChannel(namedChannels);
-      if (!selectedChannel) {
-        writeCommandOutput(trimmed, '已取消。\n\n');
-        return 'continue';
-      }
-
-      const transport = new YZJTransport({ webhookUrl: yzjConfig.webhookUrl });
-      const allowedSenders = normalizeAllowedSenders(selectedChannel.allowedSenders ?? yzjConfig.allowedSenders);
-      const embedded = new EmbeddedYZJChannel({
-        allowedSenders,
-        runtimeFacade: runtimeFacade!,
-        runtimeHooks,
-        approvalStore: embeddedApprovalStore,
-        transport,
-        selectedChannel,
-        yzjConfig,
-        sessionId,
-        cwd,
-      });
-
-      await embedded.start();
-      embeddedChannels.push(embedded);
-      if (!allowedSenders?.length) writeCommandOutput(trimmed, `${SENDER_ALLOWLIST_MIGRATION}\n\n`);
       return 'continue';
     }
 

@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import Database from '../../utils/builtin-sqlite.js';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as crypto from 'node:crypto';
@@ -17,7 +17,7 @@ const compactionErrorCodes = new Set([
     'memory_store_closed', 'memory_model_unavailable',
     'memory_compaction_busy', 'memory_compaction_forbidden',
 ]);
-import { segmentChinese } from './segment.js';
+import { segmentChinese, segmentChineseAsync } from './segment.js';
 import { MODEL_REGISTRY } from './model-registry.js';
 import { streamStatelessSideCallProviderConversation } from '../runtime/provider-conversation-authorization.js';
 export function resolveLayeredConfig(config) {
@@ -46,13 +46,16 @@ export function resolveLayeredConfig(config) {
  * Create an LLM function from a ModelAdapter, following the CompactRunner pattern.
  */
 export function createLLMFromAdapter(adapter) {
-    return async (prompt) => {
+    return async (prompt, signal) => {
         const messages = [
             { role: 'user', content: [{ type: 'text', text: prompt }] },
         ];
         const chunks = [];
         let done = false;
         const controller = new AbortController();
+        signal?.throwIfAborted();
+        const abort = () => controller.abort(signal?.reason);
+        signal?.addEventListener('abort', abort, { once: true });
         const timer = setTimeout(() => controller.abort(new DOMException('memory_compaction_timeout', 'AbortError')), 120_000);
         timer.unref?.();
         try {
@@ -77,9 +80,17 @@ export function createLLMFromAdapter(adapter) {
         }
         finally {
             clearTimeout(timer);
+            signal?.removeEventListener('abort', abort);
         }
     };
 }
+/**
+ * Upper bound for close() waiting on pending writes (#150, CTO ruling: exit waits are bounded).
+ * Above the segmentation worker's ready deadline (10s) plus a normal synchronous fallback load,
+ * so a write accepted just before close still lands in a normal environment; past it the
+ * database closes anyway and the remaining writes fail with a logged warning.
+ */
+export const MEMORY_CLOSE_PENDING_WRITES_DEADLINE_MS = 15_000;
 export class LayeredMemoryStore {
     db;
     dbPath;
@@ -88,7 +99,12 @@ export class LayeredMemoryStore {
     compactionConfig;
     compactTimer;
     compacting = false;
+    compactionController;
     closed = false;
+    /** Set when close() had to wait for pending writes; repeated close() calls return the same wait. */
+    closing;
+    // Writes waiting on off-thread segmentation; close() lets them finish before closing the database.
+    pendingWrites = new Set();
     constructor(config) {
         this.dbPath = config.dbPath;
         const dir = path.dirname(config.dbPath);
@@ -116,9 +132,53 @@ export class LayeredMemoryStore {
         if (this.compactionConfig.autoCompact && !this.compactTimer && !this.closed)
             this.startAutoCompact();
     }
-    async save(record) {
+    cancelCompaction(request) {
+        if (request?.requestSource !== 'user')
+            throw new Error('memory_compaction_forbidden');
+        if (!this.compactionController)
+            return false;
+        this.compactionController.abort();
+        return true;
+    }
+    async configureEmbedding(config, request) {
+        if (request?.requestSource !== 'user')
+            throw new Error('memory_embedding_forbidden');
+        if (this.closed)
+            throw new Error('memory_store_closed');
+        await this.trackWrite(() => this.embeddingClient.configure(config));
+        if (this.closed) {
+            await this.embeddingClient.close();
+            throw new Error('memory_store_closed');
+        }
+    }
+    getEmbeddingModelId() { return this.embeddingClient.getModelId(); }
+    trackWrite(start) {
+        if (this.closed)
+            return Promise.reject(new Error('memory_store_closed'));
+        const write = start();
+        this.pendingWrites.add(write);
+        const done = () => { this.pendingWrites.delete(write); };
+        write.then(done, done);
+        return write;
+    }
+    save(record) {
+        return this.trackWrite(() => this.saveSegmented(record));
+    }
+    /**
+     * Synchronous save (master semantics: the rows exist when this returns). For callers
+     * that must read the record back in the same tick, such as the desktop legacy JSON
+     * migration (第 2 轮 DS B1). Segments on the main thread; only used off the first screen.
+     */
+    saveSync(record) {
+        if (this.closed)
+            throw new Error('memory_store_closed');
+        this.insertRecord(record, segmentChinese(record.title + ' ' + record.summary));
+    }
+    async saveSegmented(record) {
+        this.insertRecord(record, await segmentChineseAsync(record.title + ' ' + record.summary));
+    }
+    insertRecord(record, segmented) {
         const id = record.id || crypto.randomUUID();
-        const segmented = segmentChinese(record.title + ' ' + record.summary);
         const scope = record.scope || 'global';
         const cwd = record.cwd || null;
         const memType = record.type || null;
@@ -126,9 +186,13 @@ export class LayeredMemoryStore {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, cwd || 'manual', 'user', record.summary, segmented, scope, memType, cwd);
         this.db.prepare(`INSERT OR REPLACE INTO memory_l1_extracted (id, source_ids, summary, tags, scope, mem_type, cwd, provenance_json)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, JSON.stringify([id]), record.title, JSON.stringify(record.tags || []), scope, memType, cwd, JSON.stringify(record.provenance ?? {}));
-        this.embeddingClient.embedAndStore(id, 1, `${record.title} ${record.summary}`).catch((err) => {
+        // The vector row is written after the embedding resolves; track it like the other
+        // pending writes so close() waits for it before closing the database (#150 M3).
+        const vectorWrite = this.embeddingClient.embedAndStore(id, 1, `${record.title} ${record.summary}`).catch((err) => {
             logger.warn('embedAndStore failed', { id, error: err instanceof Error ? err.message : String(err) });
         });
+        this.pendingWrites.add(vectorWrite);
+        void vectorWrite.finally(() => { this.pendingWrites.delete(vectorWrite); });
     }
     async listRelevant(input) {
         const results = await hybridSearch(this.db, this.embeddingClient, input.query, { limit: 20 });
@@ -166,9 +230,12 @@ export class LayeredMemoryStore {
             updatedAt: row.updated_at ? Date.parse(row.updated_at) || Date.now() : Date.now(),
         };
     }
-    async writeRawMessage(sessionId, role, content) {
+    writeRawMessage(sessionId, role, content) {
+        return this.trackWrite(() => this.writeRawMessageSegmented(sessionId, role, content));
+    }
+    async writeRawMessageSegmented(sessionId, role, content) {
         const id = crypto.randomUUID();
-        const segmented = segmentChinese(content);
+        const segmented = await segmentChineseAsync(content);
         this.db.prepare(`INSERT INTO memory_l0_raw (id, session_id, role, content, segmented_content) VALUES (?, ?, ?, ?, ?)`).run(id, sessionId, role, content, segmented);
     }
     async compact(request) {
@@ -179,20 +246,31 @@ export class LayeredMemoryStore {
             throw new Error('memory_store_closed');
         if (this.compacting)
             throw new Error('memory_compaction_busy');
-        if (!this.llmFn)
+        if (!request.llm && !this.llmFn)
             throw new Error('memory_model_unavailable');
+        request.signal?.throwIfAborted();
+        const controller = new AbortController();
+        const abort = () => controller.abort(request.signal?.reason);
+        request.signal?.addEventListener('abort', abort, { once: true });
         this.compacting = true;
-        const before = this.getStats();
+        this.compactionController = controller;
+        const llm = request.llm ?? this.llmFn;
         const assertOpen = () => { if (this.closed)
-            throw new Error('memory_store_closed'); };
+            throw new Error('memory_store_closed'); request.assertCurrent?.(); controller.signal.throwIfAborted(); };
         try {
-            const options = { force: request.force, assertOpen };
-            const r1 = await compactL0toL1(this.db, this.llmFn, {
+            assertOpen();
+            if (request.prepare) {
+                await request.prepare(controller.signal);
+                assertOpen();
+            }
+            const before = this.getStats();
+            const options = { force: request.force, assertOpen, signal: controller.signal };
+            const r1 = await compactL0toL1(this.db, llm, {
                 ...options, force: false, minMessages: this.compactionConfig.l0MinMessages,
                 maxPromptTokens: this.compactionConfig.maxPromptTokens,
             });
-            const r2 = await compactL1toL2(this.db, this.llmFn, options);
-            const r3 = await compactL2toL3(this.db, this.llmFn, options);
+            const r2 = await compactL1toL2(this.db, llm, options);
+            const r3 = await compactL2toL3(this.db, llm, options);
             const counts = { l1: r1.extracted, l2: r2.scenarios, l3: r3.traits };
             const result = {
                 status: Object.values(counts).some(count => count > 0)
@@ -202,6 +280,9 @@ export class LayeredMemoryStore {
             return result;
         }
         finally {
+            request.signal?.removeEventListener('abort', abort);
+            if (this.compactionController === controller)
+                this.compactionController = undefined;
             this.compacting = false;
         }
     }
@@ -221,7 +302,7 @@ export class LayeredMemoryStore {
         }
         const r1 = this.db.prepare('DELETE FROM memory_l1_extracted WHERE id = ?').run(id);
         const r0 = this.db.prepare('DELETE FROM memory_l0_raw WHERE id = ?').run(id);
-        return (r1.changes + r0.changes) > 0;
+        return (Number(r1.changes) + Number(r0.changes)) > 0;
     }
     getPersonaTraits() {
         const rows = this.db.prepare("SELECT trait, confidence FROM memory_l3_persona WHERE scope='global' ORDER BY confidence DESC").all();
@@ -347,23 +428,62 @@ export class LayeredMemoryStore {
     deleteUserMemory(id) {
         const del0 = this.db.prepare('DELETE FROM memory_l0_raw WHERE id = ?').run(id).changes;
         const del1 = this.db.prepare('DELETE FROM memory_l1_extracted WHERE id = ?').run(id).changes;
-        return (del0 + del1) > 0;
+        return (Number(del0) + Number(del1)) > 0;
     }
+    /**
+     * Close the store. Returns a promise only when writes accepted before close are
+     * still waiting for off-thread segmentation; callers on an exit path must await
+     * it (chat finalization does) so those writes land before the process exits.
+     */
     close() {
         if (this.closed)
-            return;
+            return this.closing;
         this.closed = true;
+        this.compactionController?.abort(new Error('memory_store_closed'));
         if (this.compactTimer) {
             clearInterval(this.compactTimer);
         }
-        this.embeddingClient.close().catch((err) => {
-            logger.debug('embeddingClient.close failed', { error: err instanceof Error ? err.message : String(err) });
+        const closeEmbedding = () => {
+            this.embeddingClient.close().catch((err) => {
+                logger.debug('embeddingClient.close failed', { error: err instanceof Error ? err.message : String(err) });
+            });
+        };
+        if (this.pendingWrites.size === 0) {
+            closeEmbedding();
+            this.db.close();
+            return;
+        }
+        // A write accepted before close is still waiting for segmentation or for its vector:
+        // let it land before the embedding engine and the database close (第 2 轮 DS M3).
+        // Bounded (CTO ruling on #150, Minor 6): exit paths await this, so it must not wait forever.
+        this.closing = this.waitForPendingWrites().then(() => { closeEmbedding(); this.db.close(); });
+        return this.closing;
+    }
+    /** Wait until no write is pending (writes may add their vector write while landing), up to the close deadline. */
+    async waitForPendingWrites() {
+        const startedAt = Date.now();
+        let timer;
+        const deadline = new Promise((resolve) => {
+            timer = setTimeout(() => resolve('deadline'), MEMORY_CLOSE_PENDING_WRITES_DEADLINE_MS);
         });
-        this.db.close();
+        try {
+            while (this.pendingWrites.size > 0) {
+                const outcome = await Promise.race([Promise.allSettled([...this.pendingWrites]), deadline]);
+                if (outcome === 'deadline') {
+                    logger.warn('memory close deadline reached; closing with writes still pending', {
+                        pending: this.pendingWrites.size, waitedMs: Date.now() - startedAt, deadlineMs: MEMORY_CLOSE_PENDING_WRITES_DEADLINE_MS,
+                    });
+                    return;
+                }
+            }
+        }
+        finally {
+            clearTimeout(timer);
+        }
     }
     searchResultToRecord(r) {
         let meta = r.metadata;
-        // L0 results don't carry tags/scope — look up L1 for enriched metadata
+        // L0 carries its own scope; an exact L1 sibling may add tags and provenance.
         if (r.layer === 0) {
             const l1 = this.db.prepare('SELECT tags, scope, mem_type, cwd, provenance_json FROM memory_l1_extracted WHERE id = ?').get(r.id);
             if (l1) {

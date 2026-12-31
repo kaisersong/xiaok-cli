@@ -1,4 +1,7 @@
+import BuiltinDatabase from '../../../utils/builtin-sqlite.js';
 import { acquireSaveLock } from './mutation-lock.js';
+import { sessionReadSdk, sessionReadStatKind, sessionReadMissing } from './source-read-sdk.js';
+const executionSdkGet = Reflect.get;
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { mkdirSync, realpathSync, lstatSync, existsSync, openSync, closeSync } from 'node:fs';
@@ -80,7 +83,7 @@ export function createSessionExecutionAuthority(options) {
             const releaseRoot = acquireSaveLock(join(root, '.session-store-lock'));
             try {
                 // Optional native import is reached only by explicitly enabled mechanisms.
-                const Database = requireNative('better-sqlite3');
+                const Database = BuiltinDatabase;
                 if (!existsSync(path)) {
                     try {
                         const fd = openSync(path, 'wx', 0o600);
@@ -202,40 +205,57 @@ export function createSessionExecutionAuthority(options) {
 /** Store writer guard. Synchronous and non-waiting: never waits for an execution
  * lock while holding a store transaction. Ordinary sessions without a registered
  * execution lock retain the optional-native startup behavior. */
-export function acquireSessionStoreExecutionGuard(rootDirectory, sessionIdentity, lease, rootLockHeld = false) {
+export function acquireSessionStoreExecutionGuard(rootDirectory, sessionIdentity, lease, rootLockHeld = false, sourceContext) {
     if (lease) {
         assertSessionExecutionLease(lease, { root: rootDirectory, sessionIdentity });
         return () => { };
     }
-    const root = realpathSync(rootDirectory);
-    const releaseRoot = rootLockHeld ? () => { } : acquireSaveLock(join(root, '.session-store-lock'));
+    const root = sessionReadSdk(sourceContext, 'string', realpathSync, [rootDirectory]);
+    const releaseRoot = rootLockHeld ? () => { } : acquireSaveLock(join(root, '.session-store-lock'), sourceContext);
     try {
         const directory = join(root, '.session-execution');
         const path = join(directory, createHash('sha256').update(sessionIdentity.toLowerCase()).digest('hex') + '.sqlite');
         let exists = false;
         try {
-            lstatSync(path);
+            sessionReadSdk(sourceContext, 'stat', lstatSync, [path]);
             exists = true;
         }
         catch (error) {
-            if (error.code !== 'ENOENT')
+            if (!sessionReadMissing(error))
                 throw error;
         }
         if (!exists)
             return releaseRoot;
-        if (lstatSync(directory).isSymbolicLink() || lstatSync(path).isSymbolicLink() || !lstatSync(path).isFile())
+        if (sessionReadStatKind(sessionReadSdk(sourceContext, 'stat', lstatSync, [directory]), 'symlink') || sessionReadStatKind(sessionReadSdk(sourceContext, 'stat', lstatSync, [path]), 'symlink') || !sessionReadStatKind(sessionReadSdk(sourceContext, 'stat', lstatSync, [path]), 'file'))
             throw Error('session_execution_lock_path');
-        const Database = requireNative('better-sqlite3');
-        const db = new Database(path, { timeout: 0, fileMustExist: true });
+        const Database = sessionReadSdk(sourceContext, 'callable', () => BuiltinDatabase, []);
+        const db = sessionReadSdk(sourceContext, 'db-open', () => new Database(path, { timeout: 0, fileMustExist: true }), []);
+        const close = () => { if (sourceContext === undefined) {
+            db.close();
+            return;
+        } const method = sessionReadSdk(sourceContext, 'db-method', executionSdkGet, [db, 'close'], db); sessionReadSdk(sourceContext, 'db-close', method, [], db); sessionReadSdk(sourceContext, 'db-open-state', executionSdkGet, [db, 'open'], db); };
         try {
-            db.exec('BEGIN EXCLUSIVE');
+            if (sourceContext === undefined)
+                db.exec('BEGIN EXCLUSIVE');
+            else {
+                const execute = sessionReadSdk(sourceContext, 'callable', executionSdkGet, [db, 'exec'], db);
+                sessionReadSdk(sourceContext, 'db-exec', execute, ['BEGIN EXCLUSIVE'], db);
+                sessionReadSdk(sourceContext, 'db-transaction', executionSdkGet, [db, 'inTransaction'], db);
+            }
         }
         catch (error) {
-            db.close();
+            try {
+                close();
+            }
+            catch (cleanupError) {
+                if (sourceContext !== undefined)
+                    throw new AggregateError([error, cleanupError], 'source_execution_guard_and_close_failed', { cause: error });
+                throw cleanupError;
+            }
             throw error;
         }
         return () => { try {
-            db.close();
+            close();
         }
         finally {
             releaseRoot();

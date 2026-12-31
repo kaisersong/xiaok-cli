@@ -1,14 +1,17 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 /** Only the actual no-verbose private opener mints this code/data-access context. No authority is supplied. */
 export declare function readPrivateDatabaseNativeAccess(db: Database): Readonly<{
-    cpp: object;
-    symbol: symbol;
+    receiver: object;
     prepare: Function;
     open: Function;
+    inTransaction: Function;
     statement: Readonly<Record<string, Function>>;
     databasePrototype: object;
-    cppPrototype: object;
     statementPrototype: object;
+    prototypes: readonly {
+        target: object;
+        prototype: object | null;
+    }[];
     fingerprints: readonly Readonly<{
         target: object;
         key: PropertyKey;

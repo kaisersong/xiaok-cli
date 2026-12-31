@@ -1,3 +1,7 @@
+import { projectToolDisclosure } from '../tools/disclosure-budget.js';
+import { createOriginalModelSdkAttemptTransport, finishOriginalModelSdkAttempt } from '../runtime/original-model-sdk-attempt.js';
+import { associateModelFailure, createModelProviderError, getModelFailure } from '../runtime/model-failure.js';
+import { isStrictKimiK3ProfileId } from '../providers/kimi-models.js';
 import { getDefaultModelReasoningEffort, getSupportedModelReasoningEfforts } from '../providers/model-reasoning-effort.js';
 import { resolveObservationProviderDisclosure } from '../../runtime/sol-pi/observation-execution-scope.js';
 import { resolveSemanticSummaryAttempt } from '../../runtime/sol-pi/semantic-summary-attempt.js';
@@ -5,18 +9,22 @@ import { createProviderDisclosureFetch, getProviderDisclosureSignal, assertProvi
 import OpenAI from 'openai';
 import { createLogger } from '../../utils/logger.js';
 import { isAbortError } from '../runtime/abort-utils.js';
+import { createKimiReasoningAdmissionError, isKimiReasoningAdmissionError, KIMI_REASONING_ADMISSION_CODE } from '../runtime/kimi-reasoning-admission.js';
+import { createKimiTerminalBoundaryError, isKimiTerminalBoundaryError, getKimiTerminalBoundaryDiagnostic } from '../runtime/kimi-terminal-boundary.js';
 import { createOpenAIStreamError } from '../runtime/openai-stream-error.js';
 import { createKimiProviderRequestError, getKimiProviderRequestDiagnostic } from '../runtime/provider-request-error.js';
+import { CompactionResponseError } from '../runtime/compaction-response.js';
 import { estimateTokens } from '../runtime/usage.js';
 import { resolveModelRuntimeOptions } from '../providers/model-runtime-options.js';
 import { buildOpenAIHarnessContext, isOwnedStrictOpenAIHarnessContext, observeReasoningDialect, } from '../providers/model-harness-profile.js';
 import { KIMI_SCHEMA_LIMITS, KimiToolSchemaError, } from '../providers/kimi-tool-schema.js';
+import { resolveClonedModel } from '../providers/deepseek-models.js';
 import { getProviderProfile, resolveProviderModelVariant } from '../providers/registry.js';
 import { consumeProviderConversationAuthorization, reserveProviderConversationAuthorization, verifyConsumedProviderConversationAuthorizationForRetry, } from '../runtime/provider-conversation-authorization.js';
 import { assertKimiTransportAllowed } from '../runtime/kimi-rollback-policy.js';
 import { applyExperimentalToolOrder, parseExperimentalToolOrder } from '../providers/experimental-tool-order.js';
 const MAX_RETRIES = 3;
-const STREAM_TIMEOUT_MS = 5 * 60_000; // 5 min per stream call
+const STREAM_IDLE_TIMEOUT_MS = 5 * 60_000;
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 529]);
 const usageLogger = createLogger('ai:openai-adapter:usage');
 const ownedHarnessProfiles = new WeakMap();
@@ -74,6 +82,24 @@ const RAW_THINK_OPEN_TAG = '<think>';
 const RAW_THINK_CLOSE_TAG = '</think>';
 const MAX_OPENAI_STREAM_TEXT_CHARS = 2 * 1024 * 1024;
 const MAX_OPENAI_STREAM_TOOL_ARGUMENT_CHARS = 2 * 1024 * 1024;
+/** Only the official Google transport may receive its opaque continuation state. */
+function supportsGoogleThoughtSignatures(identity) {
+    if (identity.providerId !== 'gemini' || identity.providerType !== 'first_party'
+        || identity.protocol !== 'openai_legacy' || !/^gemini-3[.-]/.test(identity.wireModel))
+        return false;
+    try {
+        const endpoint = new URL(identity.canonicalBaseUrl ?? '');
+        return endpoint.origin === 'https://generativelanguage.googleapis.com'
+            && endpoint.pathname.replace(/\/$/, '') === '/v1beta/openai'
+            && !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash;
+    }
+    catch {
+        return false;
+    }
+}
+function isGoogleSignature(value) {
+    return typeof value === 'string' && value.length > 0 && value.length <= MAX_OPENAI_STREAM_TEXT_CHARS;
+}
 function openAIStreamLimitError(code) {
     return Object.assign(new Error(code), { code });
 }
@@ -95,11 +121,13 @@ function drainBufferedToolCalls(toolBuffers, strictKimiK3) {
         }
         catch {
             if (strictKimiK3) {
-                throw new Error('KIMI_REASONING_TERMINAL_BOUNDARY_REQUIRED');
+                throw createKimiTerminalBoundaryError({ boundaryKind: 'invalid_tool_call', sawOfficialReasoning: true, toolCallCount: toolBuffers.size });
             }
             input = { _raw: buffer.argsBuffer };
         }
-        calls.push({ type: 'tool_use', id: buffer.id, name: buffer.name, input });
+        calls.push({ type: 'tool_use', id: buffer.id, name: buffer.name, input,
+            ...(buffer.googleThoughtSignature ? { googleThoughtSignature: buffer.googleThoughtSignature } : {}),
+        });
     }
     toolBuffers.clear();
     return calls;
@@ -210,12 +238,14 @@ function requestLimitError(limitKind, toolName) {
         message: `Kimi tool request exceeded ${limitKind}`,
     });
 }
-async function runProviderOperation(strictKimiK3, operation) {
+async function runProviderOperation(strictKimiK3, operation, provider) {
     try {
         return await operation();
     }
     catch (error) {
         if (!strictKimiK3) {
+            if (provider && error instanceof OpenAI.APIError && !isAbortError(error))
+                throw createModelProviderError(error, provider);
             // SDK SSE errors have no HTTP failure status. Exclude transport/abort
             // subclasses, preserving their original cancellation and cause semantics.
             if (error instanceof OpenAI.APIError && error.constructor === OpenAI.APIError && error.status === undefined) {
@@ -223,8 +253,8 @@ async function runProviderOperation(strictKimiK3, operation) {
             }
             throw error;
         }
-        const sanitized = createKimiProviderRequestError(error, isRetryableError(error));
-        usageLogger.info('kimiProviderRequestFailed', getKimiProviderRequestDiagnostic(sanitized));
+        const sanitized = createKimiProviderRequestError(error, isRetryableError(error), error instanceof OpenAI.APIError);
+        usageLogger.info('kimiProviderRequestFailed', { ...getKimiProviderRequestDiagnostic(sanitized), failure: getModelFailure(sanitized) });
         throw sanitized;
     }
 }
@@ -296,7 +326,11 @@ function drainLeadingRawThinkSegments(state, chunk, force = false) {
     return segments;
 }
 export class OpenAIAdapter {
-    client;
+    clientInstance;
+    createClient;
+    get client() { return this.clientInstance ??= this.createClient(); }
+    set client(value) { this.clientInstance = value; }
+    credentialResolver;
     apiKey;
     resolvedHeaders;
     kimiCodingHeadersApplied;
@@ -315,21 +349,27 @@ export class OpenAIAdapter {
             throw new Error('KIMI_K3_PROFILE_CAPABILITY_REQUIRED');
         }
         this.apiKey = init.apiKey;
+        this.credentialResolver = init.credentialResolver;
         this.resolvedHeaders = init.resolvedHeaders;
         this.kimiCodingHeadersApplied = init.kimiCodingHeadersApplied;
         this.onUsageDiagnostic = init.onUsageDiagnostic ?? recordUsageDiagnostic;
         this.harnessContext = init.harnessContext;
         this.experimentalToolOrder = experimentalToolOrder;
         ownedHarnessProfiles.set(this, init.harnessContext.profile.id);
-        this.client = new OpenAI({
-            apiKey: init.apiKey,
-            baseURL: init.harnessContext.identity.canonicalBaseUrl,
-            maxRetries: strictKimiK3 ? 0 : MAX_RETRIES,
-            defaultHeaders: init.resolvedHeaders,
-            ...(strictKimiK3
-                ? { fetch: createStrictKimiNoRedirectFetch() }
-                : {}),
-        });
+        this.createClient = () => {
+            const credentials = init.credentialResolver?.();
+            return new OpenAI({
+                apiKey: credentials?.apiKey ?? init.apiKey,
+                baseURL: init.harnessContext.identity.canonicalBaseUrl,
+                maxRetries: strictKimiK3 || init.harnessContext.identity.providerType === 'first_party' && ['glm', 'kimi'].includes(init.harnessContext.identity.providerId) ? 0 : MAX_RETRIES,
+                defaultHeaders: credentials?.headers ?? init.resolvedHeaders,
+                ...(strictKimiK3
+                    ? { fetch: createStrictKimiNoRedirectFetch() }
+                    : {}),
+            });
+        };
+        if (!init.credentialResolver)
+            this.client = this.createClient();
     }
     getModelName() {
         return this.harnessContext.identity.wireModel;
@@ -351,8 +391,9 @@ export class OpenAIAdapter {
         // OpenAI SDK v7 uses the platform fetch transport and owns its connection
         // pooling. There is no per-client Agent handle to destroy.
     }
-    cloneWithModel(newWireModel) {
+    cloneWithModel(requestedModel) {
         const currentIdentity = this.harnessContext.identity;
+        const newWireModel = resolveClonedModel(requestedModel, currentIdentity, currentIdentity.protocol, currentIdentity.canonicalBaseUrl);
         const providerProfile = currentIdentity.providerType === 'first_party'
             ? getProviderProfile(currentIdentity.providerId)
             : undefined;
@@ -384,6 +425,7 @@ export class OpenAIAdapter {
             };
         const clone = new OpenAIAdapter({
             apiKey: this.apiKey,
+            credentialResolver: this.credentialResolver,
             resolvedHeaders: this.resolvedHeaders,
             kimiCodingHeadersApplied: this.kimiCodingHeadersApplied,
             onUsageDiagnostic: this.onUsageDiagnostic,
@@ -401,6 +443,8 @@ export class OpenAIAdapter {
         return clone;
     }
     async *stream(messages, tools, systemPrompt, options) {
+        options?.signal?.throwIfAborted();
+        this.credentialResolver?.();
         const disclosure = resolveObservationProviderDisclosure(options?.providerDisclosure);
         if (disclosure !== undefined) {
             assertProviderDisclosureActive(disclosure);
@@ -410,8 +454,7 @@ export class OpenAIAdapter {
         try {
             assertKimiTransportAllowed(this.harnessContext.identity);
             const profileId = this.getOwnedHarnessProfileId();
-            const strictProfile = profileId === 'kimi-k3-coding-openai'
-                || profileId === 'kimi-k3-256k-coding-openai'
+            const strictProfile = isStrictKimiK3ProfileId(profileId)
                 ? profileId
                 : undefined;
             if (!strictProfile && options?.providerConversationAuthorization) {
@@ -458,19 +501,33 @@ export class OpenAIAdapter {
                 });
             };
             let attempt = 0;
+            let admissionRetries = 0;
             while (true) {
                 throwIfCallerAborted(options?.signal);
                 const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), STREAM_TIMEOUT_MS);
                 const signal = options?.signal
                     ? AbortSignal.any([controller.signal, options.signal])
                     : controller.signal;
+                let receivedTerminalBoundary = false;
+                let timer;
+                const armIdleTimeout = () => {
+                    clearTimeout(timer);
+                    if (signal.aborted)
+                        return;
+                    timer = setTimeout(() => controller.abort(Object.assign(new Error('model stream idle timeout'), {
+                        name: 'TimeoutError', code: 'OPENAI_STREAM_IDLE_TIMEOUT', retryable: !receivedTerminalBoundary,
+                    })), STREAM_IDLE_TIMEOUT_MS);
+                };
+                armIdleTimeout();
                 let emittedAny = false;
+                let emittedOutput = false;
                 let emittedBufferedUsage = false;
                 const attemptState = { outputChars: 0 };
                 try {
-                    for await (const chunk of this.streamOnce(messages, tools, systemPrompt, options, signal, bufferedUsage ? attemptState : undefined, authorizeDispatch)) {
+                    for await (const chunk of this.streamOnce(messages, tools, systemPrompt, options, signal, bufferedUsage ? attemptState : undefined, authorizeDispatch, armIdleTimeout, () => { receivedTerminalBoundary = true; })) {
                         emittedAny = true;
+                        if (chunk.type !== 'usage')
+                            emittedOutput = true;
                         yield chunk;
                     }
                     if (options?.signal?.aborted) {
@@ -496,11 +553,30 @@ export class OpenAIAdapter {
                     clearTimeout(timer);
                     const terminalError = options?.signal?.aborted
                         ? (options.signal.reason ?? error)
-                        : error;
+                        : controller.signal.aborted ? (controller.signal.reason ?? error) : error;
+                    const boundaryDiagnostic = getKimiTerminalBoundaryDiagnostic(terminalError);
+                    if (boundaryDiagnostic)
+                        usageLogger.warn('kimiTerminalBoundaryRejected', boundaryDiagnostic);
+                    // Only this uncommitted protocol response gets one local retry. The
+                    // terminal error stays non-retryable to every outer recovery owner.
+                    if (strictProfile && !options?.signal?.aborted && !options?.semanticSummaryAttempt
+                        && !emittedOutput && isKimiReasoningAdmissionError(error) && admissionRetries === 0) {
+                        admissionRetries += 1;
+                        usageLogger.warn('kimiReasoningAdmissionRetry', { code: KIMI_REASONING_ADMISSION_CODE, attempt: admissionRetries });
+                        if (bufferedUsage && attemptState.latestProviderUsage) {
+                            reportUsageSource('provider');
+                            yield { type: 'usage', usage: attemptState.latestProviderUsage };
+                        }
+                        continue;
+                    }
                     // 已产出 chunk 后重试会重复输出，必须放弃重试
                     if (options?.signal?.aborted
+                        || controller.signal.aborted
+                        || isKimiTerminalBoundaryError(error)
                         || options?.semanticSummaryAttempt !== undefined
                         || emittedAny
+                        || (getModelFailure(error)?.retryAfterMs ?? 0) > 0
+                        || getModelFailure(error)?.retryAfterTooLong === true
                         || !isRetryableError(error)
                         || attempt >= MAX_RETRIES) {
                         if (bufferedUsage) {
@@ -564,6 +640,15 @@ export class OpenAIAdapter {
             destination: `${this.client.baseURL.replace(/\/+$/, '')}/chat/completions` };
     }
     buildChatRequest(messages, tools, systemPrompt, options) {
+        if (this.harnessContext.profile.id === 'generic-openai'
+            && this.harnessContext.identity.providerType === 'custom'
+            && this.harnessContext.identity.protocol === 'openai_legacy') {
+            const disclosed = projectToolDisclosure(messages, tools);
+            if (disclosed !== tools) {
+                tools = disclosed;
+                systemPrompt += '\nDiscover MCP tools with tool_search, then use select:exact_tool_name to make the selected tool available for this turn.';
+            }
+        }
         const normalizeToolSchema = this.harnessContext.profile.normalizeToolSchema;
         const shouldNormalizeToolSchemas = (this.harnessContext.flags.normalizeToolSchema
             && normalizeToolSchema !== undefined
@@ -651,6 +736,11 @@ export class OpenAIAdapter {
                             name: block.name,
                             arguments: JSON.stringify(block.input),
                         },
+                        ...(supportsGoogleThoughtSignatures(this.harnessContext.identity)
+                            && block.googleThoughtSignature?.model === this.harnessContext.identity.wireModel
+                            && isGoogleSignature(block.googleThoughtSignature.signature)
+                            ? { extra_content: { google: { thought_signature: block.googleThoughtSignature.signature } } }
+                            : {}),
                     }));
                 }
                 const serializeReasoning = this.harnessContext.profile.serializeReasoning;
@@ -774,7 +864,7 @@ export class OpenAIAdapter {
         }
         return request;
     }
-    async *streamOnce(messages, tools, systemPrompt, options, signal, attemptState, authorizeDispatch) {
+    async *streamOnce(messages, tools, systemPrompt, options, signal, attemptState, authorizeDispatch, onProgress, onTerminalBoundary) {
         const request = this.buildChatRequest(messages, tools, systemPrompt, options);
         const strictKimiK3 = this.harnessContext.profile.id !== 'generic-openai';
         const semantic = options?.semanticSummaryAttempt === undefined ? undefined : resolveSemanticSummaryAttempt(options.semanticSummaryAttempt);
@@ -782,133 +872,293 @@ export class OpenAIAdapter {
             || semantic && (strictKimiK3 || request.max_tokens !== semantic.maxOutputTokens || tools.length)) {
             throw new Error('SEMANTIC_SUMMARY_ATTEMPT_REQUIRED');
         }
-        const transport = semantic?.fetch ?? globalThis.fetch.bind(globalThis);
-        const guardedFetch = options?.providerDisclosure ? createProviderDisclosureFetch(options.providerDisclosure, transport) : transport;
-        const client = semantic ? this.client.withOptions({ fetch: guardedFetch, maxRetries: 0 })
-            : options?.providerDisclosure ? this.client.withOptions({ fetch: guardedFetch }) : this.client;
-        authorizeDispatch?.();
-        const stream = await runProviderOperation(strictKimiK3, () => client.chat.completions.create(request, { signal }));
-        const toolBuffers = new Map();
-        const rawThinkParser = {
-            active: true,
-            mode: 'outside',
-            buffer: '',
-        };
-        let emittedDone = false;
-        let outputChars = 0;
-        let streamTextChars = 0;
-        let usageReceived = false;
-        let officialReasoningSeen = false;
-        const extractBufferedUsage = attemptState
-            ? this.harnessContext.profile.extractUsage
-            : undefined;
-        const streamIterator = stream[Symbol.asyncIterator]();
+        const modelPhysical = createOriginalModelSdkAttemptTransport(signal, options?.providerDisclosure, undefined, semantic?.modelTransport);
+        let originalFailure;
         try {
-            while (true) {
-                const iteration = await runProviderOperation(strictKimiK3, () => streamIterator.next());
-                if (iteration.done) {
-                    break;
-                }
-                const chunk = iteration.value;
-                if (extractBufferedUsage && attemptState) {
-                    const usage = extractBufferedUsage(chunk, this.onUsageDiagnostic);
-                    if (usage) {
-                        attemptState.latestProviderUsage = usage;
+            const transport = modelPhysical?.fetch ?? semantic?.fetch ?? globalThis.fetch.bind(globalThis);
+            const guardedFetch = options?.providerDisclosure ? createProviderDisclosureFetch(options.providerDisclosure, transport) : transport;
+            const client = semantic || modelPhysical ? this.client.withOptions({ fetch: guardedFetch, maxRetries: 0 })
+                : options?.providerDisclosure ? this.client.withOptions({ fetch: guardedFetch }) : this.client;
+            authorizeDispatch?.();
+            const identity = this.harnessContext.identity;
+            const diagnosticProvider = identity.providerType === 'first_party' && (identity.providerId === 'glm' || identity.providerId === 'kimi') ? identity.providerId : undefined;
+            const stream = await runProviderOperation(strictKimiK3, () => {
+                return modelPhysical
+                    ? modelPhysical.createOpenAI(client, request)
+                    : client.chat.completions.create(request, { signal });
+            }, diagnosticProvider);
+            const toolBuffers = new Map();
+            const rawThinkParser = {
+                active: true,
+                mode: 'outside',
+                buffer: '',
+            };
+            let emittedDone = false;
+            let incompleteSummary = false;
+            let terminalDiagnostic, terminalSummaryFailure;
+            let threwTerminalSummary = false;
+            let outputChars = 0;
+            let streamTextChars = 0;
+            let usageReceived = false;
+            let officialReasoningSeen = false;
+            let pendingAdmissionText = '';
+            let lastToolProgressAt = Date.now();
+            const extractBufferedUsage = attemptState
+                ? this.harnessContext.profile.extractUsage
+                : undefined;
+            const streamIterator = stream[Symbol.asyncIterator]();
+            try {
+                while (true) {
+                    signal?.throwIfAborted();
+                    const iteration = await runProviderOperation(strictKimiK3, () => streamIterator.next(), diagnosticProvider);
+                    // The SDK can turn its own transport abort into EOF. Do not drain an
+                    // interrupted argument buffer or report successful completion from it.
+                    signal?.throwIfAborted();
+                    if (iteration.done) {
+                        break;
                     }
-                }
-                else if (chunk.usage) {
-                    // Generic baseline keeps inline usage emission.
-                    usageReceived = true;
-                    yield {
-                        type: 'usage',
-                        usage: {
-                            inputTokens: chunk.usage.prompt_tokens ?? 0,
-                            outputTokens: chunk.usage.completion_tokens ?? 0,
-                        },
-                    };
-                    throwIfCallerAborted(options?.signal);
-                }
-                if (attemptState && emittedDone) {
-                    continue;
-                }
-                const choice = chunk.choices[0];
-                if (!choice)
-                    continue;
-                const delta = choice.delta;
-                if (!delta)
-                    continue;
-                if (strictKimiK3
-                    && Object.prototype.hasOwnProperty.call(delta, 'reasoning_content')
-                    && typeof delta.reasoning_content === 'string') {
-                    officialReasoningSeen = true;
-                }
-                if (this.harnessContext.profile.serializeReasoning) {
-                    const observation = observeReasoningDialect(this.reasoningDialectState, delta);
-                    if (observation.conflict) {
-                        console.warn('reasoningDialectConflict', observation.conflict);
+                    const chunk = iteration.value;
+                    if (extractBufferedUsage && attemptState) {
+                        const usage = extractBufferedUsage(chunk, this.onUsageDiagnostic);
+                        if (usage) {
+                            attemptState.latestProviderUsage = usage;
+                        }
                     }
-                }
-                for (const reasoning of extractReasoningDeltas(delta, strictKimiK3)) {
-                    if (reasoning.type !== 'thinking') {
+                    else if (chunk.usage) {
+                        // Generic baseline keeps inline usage emission.
+                        usageReceived = true;
+                        yield {
+                            type: 'usage',
+                            usage: {
+                                inputTokens: chunk.usage.prompt_tokens ?? 0,
+                                outputTokens: chunk.usage.completion_tokens ?? 0,
+                            },
+                        };
+                        throwIfCallerAborted(options?.signal);
+                    }
+                    if ((attemptState || options?.requireCompleteResponse) && emittedDone) {
+                        if (options?.requireCompleteResponse && chunk.choices.some(choice => choice.finish_reason != null
+                            || Object.values(choice.delta ?? {}).some(value => value != null && value !== '' && !(Array.isArray(value) && value.length === 0))))
+                            incompleteSummary = true;
                         continue;
                     }
-                    streamTextChars += reasoning.delta.length;
-                    if (streamTextChars > MAX_OPENAI_STREAM_TEXT_CHARS) {
-                        await streamIterator.return?.();
-                        throw openAIStreamLimitError('OPENAI_STREAM_TEXT_LIMIT_EXCEEDED');
+                    const choice = chunk.choices[0];
+                    if (!choice)
+                        continue;
+                    // Some compatible providers omit delta on the metadata-only finish frame.
+                    const delta = choice.delta ?? {};
+                    if (strictKimiK3
+                        && Object.prototype.hasOwnProperty.call(delta, 'reasoning_content')
+                        && typeof delta.reasoning_content === 'string') {
+                        officialReasoningSeen = true;
                     }
-                    yield reasoning;
-                }
-                if (delta.content) {
-                    for (const segment of drainLeadingRawThinkSegments(rawThinkParser, delta.content)) {
-                        if (segment.type === 'thinking') {
+                    if (this.harnessContext.profile.serializeReasoning) {
+                        const observation = observeReasoningDialect(this.reasoningDialectState, delta);
+                        if (observation.conflict) {
+                            console.warn('reasoningDialectConflict', observation.conflict);
+                        }
+                    }
+                    for (const reasoning of extractReasoningDeltas(delta, strictKimiK3)) {
+                        if (reasoning.type !== 'thinking') {
+                            continue;
+                        }
+                        if (reasoning.delta.length > 0)
+                            onProgress?.();
+                        streamTextChars += reasoning.delta.length;
+                        if (streamTextChars > MAX_OPENAI_STREAM_TEXT_CHARS) {
+                            await streamIterator.return?.();
+                            throw openAIStreamLimitError('OPENAI_STREAM_TEXT_LIMIT_EXCEEDED');
+                        }
+                        yield reasoning;
+                    }
+                    if (strictKimiK3 && !officialReasoningSeen) {
+                        // Never publish possible private reasoning from an invalid dialect.
+                        if (delta.content) {
+                            onProgress?.();
+                            if (pendingAdmissionText.length + delta.content.length > MAX_OPENAI_STREAM_TEXT_CHARS) {
+                                throw openAIStreamLimitError('OPENAI_STREAM_TEXT_LIMIT_EXCEEDED');
+                            }
+                            pendingAdmissionText += delta.content;
+                        }
+                    }
+                    else if (delta.content || pendingAdmissionText) {
+                        if (delta.content)
+                            onProgress?.();
+                        const content = pendingAdmissionText + (delta.content ?? '');
+                        pendingAdmissionText = '';
+                        for (const segment of drainLeadingRawThinkSegments(rawThinkParser, content)) {
+                            if (segment.type === 'thinking') {
+                                streamTextChars += segment.delta.length;
+                                if (streamTextChars > MAX_OPENAI_STREAM_TEXT_CHARS) {
+                                    await streamIterator.return?.();
+                                    throw openAIStreamLimitError('OPENAI_STREAM_TEXT_LIMIT_EXCEEDED');
+                                }
+                                if (!strictKimiK3) {
+                                    yield segment;
+                                }
+                                continue;
+                            }
                             streamTextChars += segment.delta.length;
                             if (streamTextChars > MAX_OPENAI_STREAM_TEXT_CHARS) {
                                 await streamIterator.return?.();
                                 throw openAIStreamLimitError('OPENAI_STREAM_TEXT_LIMIT_EXCEEDED');
                             }
-                            if (!strictKimiK3) {
-                                yield segment;
+                            outputChars += segment.delta.length;
+                            if (attemptState) {
+                                attemptState.outputChars = outputChars;
                             }
+                            yield segment;
+                        }
+                    }
+                    if (delta.tool_calls) {
+                        for (const tc of delta.tool_calls) {
+                            const current = toolBuffers.get(tc.index) ?? { id: '', name: '', argsBuffer: '' };
+                            if (supportsGoogleThoughtSignatures(this.harnessContext.identity)) {
+                                const signature = tc
+                                    .extra_content?.google?.thought_signature;
+                                if (isGoogleSignature(signature))
+                                    current.googleThoughtSignature = {
+                                        model: this.harnessContext.identity.wireModel, signature,
+                                    };
+                            }
+                            if (tc.id)
+                                current.id = tc.id;
+                            if (tc.function?.name)
+                                current.name = tc.function.name;
+                            if (tc.function?.arguments) {
+                                onProgress?.();
+                                if (current.argsBuffer.length + tc.function.arguments.length
+                                    > MAX_OPENAI_STREAM_TOOL_ARGUMENT_CHARS) {
+                                    await streamIterator.return?.();
+                                    throw openAIStreamLimitError('OPENAI_STREAM_TOOL_ARGUMENT_LIMIT_EXCEEDED');
+                                }
+                                current.argsBuffer += tc.function.arguments;
+                            }
+                            toolBuffers.set(tc.index, current);
+                            if (current.name === 'render_ui' && tools.some(tool => tool.name === 'render_ui') && current.id && !current.previewClosed && current.argsBuffer.length > 1_000_000 && (!strictKimiK3 || officialReasoningSeen)) {
+                                current.previewClosed = true;
+                                yield { type: 'ui_preview', id: current.id, input: '', invalid: true };
+                            }
+                            if (current.name === 'render_ui' && tools.some(tool => tool.name === 'render_ui') && current.id && !current.previewClosed && current.argsBuffer.length <= 1_000_000
+                                && tc.function?.arguments?.includes('}') && (!strictKimiK3 || officialReasoningSeen)) {
+                                yield { type: 'ui_preview', id: current.id, input: current.argsBuffer };
+                            }
+                            if (tc.function?.arguments && (!strictKimiK3 || officialReasoningSeen)
+                                && Date.now() - lastToolProgressAt >= 1000) {
+                                lastToolProgressAt = Date.now();
+                                yield { type: 'tool_input_progress' };
+                            }
+                        }
+                    }
+                    if (choice?.finish_reason) {
+                        const finish = String(choice.finish_reason);
+                        if (finish === 'content_filter' || diagnosticProvider === 'glm' && ['sensitive', 'network_error'].includes(finish)) {
+                            const failure = createModelProviderError({ error: { code: finish === 'network_error' ? '1234' : diagnosticProvider === 'glm' ? '1301' : 'content_filter' } }, diagnosticProvider ?? 'other');
+                            if (!options?.requireCompleteResponse)
+                                throw failure;
+                            terminalDiagnostic ??= failure;
+                            emittedDone = true;
                             continue;
                         }
-                        streamTextChars += segment.delta.length;
-                        if (streamTextChars > MAX_OPENAI_STREAM_TEXT_CHARS) {
+                        if (!options?.requireCompleteResponse && options?.maxOutputTokens !== undefined && choice.finish_reason === 'length') {
                             await streamIterator.return?.();
-                            throw openAIStreamLimitError('OPENAI_STREAM_TEXT_LIMIT_EXCEEDED');
+                            throw new Error('memory_output_incomplete');
                         }
-                        outputChars += segment.delta.length;
-                        if (attemptState) {
-                            attemptState.outputChars = outputChars;
+                        if (strictKimiK3 && !officialReasoningSeen) {
+                            throw createKimiReasoningAdmissionError({ sawContent: pendingAdmissionText.length > 0, sawTools: toolBuffers.size > 0, terminal: 'finish' });
                         }
-                        yield segment;
-                    }
-                }
-                if (delta.tool_calls) {
-                    for (const tc of delta.tool_calls) {
-                        const current = toolBuffers.get(tc.index) ?? { id: '', name: '', argsBuffer: '' };
-                        if (tc.id)
-                            current.id = tc.id;
-                        if (tc.function?.name)
-                            current.name = tc.function.name;
-                        if (tc.function?.arguments) {
-                            if (current.argsBuffer.length + tc.function.arguments.length
-                                > MAX_OPENAI_STREAM_TOOL_ARGUMENT_CHARS) {
-                                await streamIterator.return?.();
-                                throw openAIStreamLimitError('OPENAI_STREAM_TOOL_ARGUMENT_LIMIT_EXCEEDED');
+                        for (const segment of drainLeadingRawThinkSegments(rawThinkParser, '', true)) {
+                            if (segment.type === 'thinking') {
+                                streamTextChars += segment.delta.length;
+                                if (streamTextChars > MAX_OPENAI_STREAM_TEXT_CHARS) {
+                                    await streamIterator.return?.();
+                                    throw openAIStreamLimitError('OPENAI_STREAM_TEXT_LIMIT_EXCEEDED');
+                                }
+                                if (!strictKimiK3) {
+                                    yield segment;
+                                }
+                                continue;
                             }
-                            current.argsBuffer += tc.function.arguments;
+                            streamTextChars += segment.delta.length;
+                            if (streamTextChars > MAX_OPENAI_STREAM_TEXT_CHARS) {
+                                await streamIterator.return?.();
+                                throw openAIStreamLimitError('OPENAI_STREAM_TEXT_LIMIT_EXCEEDED');
+                            }
+                            outputChars += segment.delta.length;
+                            if (attemptState) {
+                                attemptState.outputChars = outputChars;
+                            }
+                            yield segment;
                         }
-                        toolBuffers.set(tc.index, current);
+                        const completedCalls = drainBufferedToolCalls(toolBuffers, strictKimiK3);
+                        onTerminalBoundary?.();
+                        for (const toolCall of completedCalls) {
+                            yield toolCall;
+                        }
+                        if (options?.requireCompleteResponse) {
+                            incompleteSummary = choice.finish_reason !== 'stop';
+                            emittedDone = true;
+                            continue;
+                        }
+                        if (attemptState) {
+                            emittedDone = true;
+                            continue;
+                        }
+                        // If the API didn't return usage, estimate locally
+                        if (!usageReceived) {
+                            yield {
+                                type: 'usage',
+                                usage: estimateStreamUsage(messages, systemPrompt, outputChars),
+                            };
+                            throwIfCallerAborted(options?.signal);
+                        }
+                        emittedDone = true;
+                        yield { type: 'done' };
+                        return;
                     }
                 }
-                if (choice?.finish_reason) {
-                    if (options?.maxOutputTokens !== undefined && choice.finish_reason === 'length') {
-                        await streamIterator.return?.();
-                        throw new Error('memory_output_incomplete');
+                if (options?.requireCompleteResponse) {
+                    if (terminalDiagnostic) {
+                        terminalSummaryFailure = new CompactionResponseError('provider_incomplete', { cause: terminalDiagnostic });
+                        const diagnostic = getModelFailure(terminalDiagnostic);
+                        if (diagnostic)
+                            associateModelFailure(terminalSummaryFailure, diagnostic);
+                        threwTerminalSummary = true;
+                        throw terminalSummaryFailure;
                     }
-                    if (strictKimiK3 && !officialReasoningSeen) {
-                        throw new Error('KIMI_REASONING_ADMISSION_REQUIRED');
+                    if (!emittedDone || incompleteSummary)
+                        throw new CompactionResponseError('provider_incomplete');
+                    if (!attemptState) {
+                        if (!usageReceived)
+                            yield { type: 'usage', usage: estimateStreamUsage(messages, systemPrompt, outputChars) };
+                        throwIfCallerAborted(options.signal);
+                        yield { type: 'done' };
+                    }
+                    return;
+                }
+                if (!emittedDone) {
+                    if (strictKimiK3) {
+                        if (toolBuffers.size === 0) {
+                            throw createKimiTerminalBoundaryError({ boundaryKind: 'missing_finish', sawOfficialReasoning: officialReasoningSeen, toolCallCount: 0 });
+                        }
+                        if (!officialReasoningSeen) {
+                            throw createKimiReasoningAdmissionError({ sawContent: pendingAdmissionText.length > 0, sawTools: toolBuffers.size > 0, terminal: 'eof' });
+                        }
+                        for (const toolCall of drainBufferedToolCalls(toolBuffers, true)) {
+                            yield toolCall;
+                        }
+                        if (attemptState) {
+                            return;
+                        }
+                        if (!usageReceived) {
+                            yield {
+                                type: 'usage',
+                                usage: estimateStreamUsage(messages, systemPrompt, outputChars),
+                            };
+                            throwIfCallerAborted(options?.signal);
+                        }
+                        yield { type: 'done' };
+                        return;
                     }
                     for (const segment of drainLeadingRawThinkSegments(rawThinkParser, '', true)) {
                         if (segment.type === 'thinking') {
@@ -917,9 +1167,7 @@ export class OpenAIAdapter {
                                 await streamIterator.return?.();
                                 throw openAIStreamLimitError('OPENAI_STREAM_TEXT_LIMIT_EXCEEDED');
                             }
-                            if (!strictKimiK3) {
-                                yield segment;
-                            }
+                            yield segment;
                             continue;
                         }
                         streamTextChars += segment.delta.length;
@@ -933,14 +1181,6 @@ export class OpenAIAdapter {
                         }
                         yield segment;
                     }
-                    for (const toolCall of drainBufferedToolCalls(toolBuffers, strictKimiK3)) {
-                        yield toolCall;
-                    }
-                    if (attemptState) {
-                        emittedDone = true;
-                        continue;
-                    }
-                    // If the API didn't return usage, estimate locally
                     if (!usageReceived) {
                         yield {
                             type: 'usage',
@@ -948,78 +1188,39 @@ export class OpenAIAdapter {
                         };
                         throwIfCallerAborted(options?.signal);
                     }
-                    emittedDone = true;
-                    yield { type: 'done' };
-                    return;
+                    // EOF is not a provider terminal boundary. In particular, never dispatch
+                    // buffered tools from a response the provider did not finish committing.
+                    throw Object.assign(new Error('OpenAI stream ended before finish_reason'), {
+                        code: 'ERR_STREAM_PREMATURE_CLOSE',
+                    });
                 }
             }
-            if (!emittedDone) {
-                if (strictKimiK3) {
-                    if (toolBuffers.size === 0) {
-                        throw new Error('KIMI_REASONING_TERMINAL_BOUNDARY_REQUIRED');
-                    }
-                    if (!officialReasoningSeen) {
-                        throw new Error('KIMI_REASONING_ADMISSION_REQUIRED');
-                    }
-                    for (const toolCall of drainBufferedToolCalls(toolBuffers, true)) {
-                        yield toolCall;
-                    }
-                    if (attemptState) {
-                        return;
-                    }
-                    if (!usageReceived) {
-                        yield {
-                            type: 'usage',
-                            usage: estimateStreamUsage(messages, systemPrompt, outputChars),
-                        };
-                        throwIfCallerAborted(options?.signal);
-                    }
-                    yield { type: 'done' };
-                    return;
+            catch (error) {
+                if (terminalDiagnostic && !threwTerminalSummary) {
+                    const failure = new CompactionResponseError('provider_incomplete', { cause: new AggregateError([terminalDiagnostic, error], 'compaction_provider_and_late_failure', { cause: terminalDiagnostic }) });
+                    const diagnostic = getModelFailure(terminalDiagnostic);
+                    if (diagnostic)
+                        associateModelFailure(failure, diagnostic);
+                    throw failure;
                 }
-                for (const segment of drainLeadingRawThinkSegments(rawThinkParser, '', true)) {
-                    if (segment.type === 'thinking') {
-                        streamTextChars += segment.delta.length;
-                        if (streamTextChars > MAX_OPENAI_STREAM_TEXT_CHARS) {
-                            await streamIterator.return?.();
-                            throw openAIStreamLimitError('OPENAI_STREAM_TEXT_LIMIT_EXCEEDED');
-                        }
-                        yield segment;
-                        continue;
-                    }
-                    streamTextChars += segment.delta.length;
-                    if (streamTextChars > MAX_OPENAI_STREAM_TEXT_CHARS) {
-                        await streamIterator.return?.();
-                        throw openAIStreamLimitError('OPENAI_STREAM_TEXT_LIMIT_EXCEEDED');
-                    }
-                    outputChars += segment.delta.length;
-                    if (attemptState) {
-                        attemptState.outputChars = outputChars;
-                    }
-                    yield segment;
+                throw error;
+            }
+            finally {
+                // finish_reason is a semantic boundary, not HTTP EOF. A suspended SDK
+                // iterator retains the Response, request body and abort listener.
+                stream.controller?.abort();
+                try {
+                    await streamIterator.return?.();
                 }
-                if (!usageReceived) {
-                    yield {
-                        type: 'usage',
-                        usage: estimateStreamUsage(messages, systemPrompt, outputChars),
-                    };
-                    throwIfCallerAborted(options?.signal);
-                }
-                // EOF is not a provider terminal boundary. In particular, never dispatch
-                // buffered tools from a response the provider did not finish committing.
-                throw Object.assign(new Error('OpenAI stream ended before finish_reason'), {
-                    code: 'ERR_STREAM_PREMATURE_CLOSE',
-                });
+                catch { /* Cleanup must not replace the provider/consumer outcome. */ }
             }
         }
+        catch (raw) {
+            originalFailure = { raw };
+            throw raw;
+        }
         finally {
-            // finish_reason is a semantic boundary, not HTTP EOF. A suspended SDK
-            // iterator retains the Response, request body and abort listener.
-            stream.controller?.abort();
-            try {
-                await streamIterator.return?.();
-            }
-            catch { /* Cleanup must not replace the provider/consumer outcome. */ }
+            await finishOriginalModelSdkAttempt(modelPhysical, originalFailure);
         }
     }
 }

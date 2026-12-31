@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3';
+import type Database from '../../utils/builtin-sqlite.js';
 import { type IntentContractEnrollment } from './intent-contract-enrollment.js';
 /** Internal call sites must be synchronous; nested calls get independent caches. */
 export declare function withIntentSqlParsingContext<T>(db: Database.Database, fn: () => T): T;

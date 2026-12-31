@@ -10,7 +10,7 @@ export declare function buildPrivateMacEnginePlan(input: {
     name: "xiaok-engine";
     hostSocket: string;
     configPath: string;
-    unit: "[Unit]\nDescription=Xiaok isolated verification engine\nAfter=network.target\n[Service]\nType=simple\nGroup=xiaokvm\nEnvironment=PATH=/usr/local/lib/xiaok-engine:/usr/sbin:/usr/bin:/sbin:/bin\nRuntimeDirectory=xiaok-engine\nRuntimeDirectoryMode=0750\nExecStart=/usr/local/lib/xiaok-engine/dockerd --host=unix:///run/xiaok-engine/docker.sock --group=xiaokvm --data-root=/var/lib/xiaok-engine --exec-root=/run/xiaok-engine/runtime --pidfile=/run/xiaok-engine/docker.pid --bridge=none --iptables=false --ip6tables=false --ip-forward=false --userland-proxy=false\nDelegate=yes\nKillMode=process\nRestart=no\n[Install]\nWantedBy=multi-user.target\n";
+    unit: "[Unit]\nDescription=Xiaok isolated verification engine\nAfter=network.target\n[Service]\nType=simple\nGroup=xiaokvm\nEnvironment=PATH=/usr/local/lib/xiaok-engine:/usr/sbin:/usr/bin:/sbin:/bin\nRuntimeDirectory=xiaok-engine\nRuntimeDirectoryMode=0750\nExecStart=/usr/local/lib/xiaok-engine/dockerd --host=unix:///run/xiaok-engine/docker.sock --group=xiaokvm --data-root=/var/lib/xiaok-engine --exec-root=/run/xiaok-engine/runtime --pidfile=/run/xiaok-engine/docker.pid --bridge=none --iptables=false --ip6tables=false --ip-forward=false --userland-proxy=false --feature=containerd-snapshotter=false --storage-driver=overlay2\nDelegate=yes\nKillMode=process\nRestart=no\n[Install]\nWantedBy=multi-user.target\n";
     configJson: string;
     bootstrapScript: string;
     executable: string;

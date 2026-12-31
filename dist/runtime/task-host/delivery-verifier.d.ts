@@ -15,8 +15,10 @@ export interface DeliveryVerificationResult {
     emptyDelivery: boolean;
     guard: Awaited<ReturnType<typeof evaluateArtifactEvidenceGuardAsync>> | undefined;
 }
-/** A host owns one instance; attempts survive outward failure until physical drain. */
+export declare function verifyOriginalTaskHostDelivery(verifier: unknown, snapshot: TaskSnapshot, options: DeliveryVerifierOptions, ticket?: unknown): Promise<DeliveryVerificationResult>;
 export declare class DeliveryVerifier {
+    #private;
     private readonly attempts;
+    constructor();
     verify(snapshot: TaskSnapshot, options: DeliveryVerifierOptions): Promise<DeliveryVerificationResult>;
 }

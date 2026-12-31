@@ -1,4 +1,8 @@
-import { loadConfig, saveConfig } from '../utils/config.js';
+import { ProtectedJsonFile } from '../utils/protected-json.js';
+import { getCredentialStore, setCredentialStore, sessionCredentials } from '../utils/system-credentials.js';
+import { defaultKimDecisionRuntime } from '../ai/kim/runtime.js';
+import { isKimiCodingRuntimeModel } from '../ai/providers/kimi-models.js';
+import { loadConfig, saveConfig, getConfigPath } from '../utils/config.js';
 import { getProviderModelVariant, getProviderProfile, listProviderProfiles } from '../ai/providers/registry.js';
 import { resolveSystemOneConfig, setSystemOneConfig, SYSTEM_ONE_DEFAULT_BASE_URL, SYSTEM_ONE_DEFAULT_MODEL, } from '../ai/providers/system-one-config.js';
 import { isOfficialKimiK3OpenAIEndpoint } from '../ai/providers/model-runtime-options.js';
@@ -28,7 +32,7 @@ function sanitizeModelIdPart(value) {
 }
 function copyCatalogModelEntry(providerId, variant, providerConfig) {
     const copyRuntimeOptions = variant.runtimeOptions && (providerId !== 'kimi'
-        || variant.model !== 'k3'
+        || !isKimiCodingRuntimeModel(variant.model)
         || (providerConfig.protocol === 'openai_legacy'
             && isOfficialKimiK3OpenAIEndpoint(providerConfig.baseUrl)));
     return {
@@ -84,11 +88,27 @@ function ensureDefaultModelForProvider(cfg, providerId) {
 }
 export function registerConfigCommands(program) {
     const config = program.command('config').description('管理 xiaok 工作台配置');
+    if (process.platform === 'darwin')
+        config.command('migrate-keychain')
+            .description('迁移主配置中的旧钥匙串凭证，macOS 可能逐条要求授权')
+            .action(() => {
+            if (getCredentialStore() !== 'keychain')
+                throw Error('仅钥匙串模式需要执行此命令');
+            new ProtectedJsonFile(getConfigPath(), sessionCredentials(() => true)).read();
+            console.log('已检查主配置并迁移旧钥匙串凭证。');
+        });
     const configSet = config.command('set').description('设置配置项');
+    configSet.command('credential-store <mode>').description('凭证存储：file（默认）或 keychain')
+        .action((mode) => {
+        if (mode !== 'file' && mode !== 'keychain')
+            throw Error('凭证存储只支持 file 或 keychain');
+        setCredentialStore(mode);
+        console.log(`凭证存储：${mode === 'file' ? '文件（默认）' : '系统钥匙串'}`);
+    });
     configSet
         .command('model <value>')
         .description('设置默认 AI 模型（provider、modelId 或 provider/model）')
-        .option('--base-url <url>', '自定义模型 base URL（model=custom 时使用）')
+        .option('--base-url <url>', '指定模型服务的 base URL')
         .option('--api-key <key>', '同时设置该模型的 API Key')
         .action(async (value, opts) => {
         const cfg = await loadConfig();
@@ -190,6 +210,9 @@ export function registerConfigCommands(program) {
         await saveConfig(cfg);
         console.log(`已为 ${provider} 设置 API Key${switched ? `，并切换为默认提供商` : ''}`);
     });
+    configSet.command('kim-enabled <enabled>').description('Enable or disable local K-IM group-message judgments').action(async (value) => { if (!['true', 'false'].includes(value))
+        throw Error('kim_enabled_requires_boolean'); await defaultKimDecisionRuntime.save({ enabled: value === 'true' }, 'user'); console.log('K-IM ' + (value === 'true' ? 'enabled' : 'disabled')); });
+    configSet.command('kim-base-url <url>').description('Set the local K-IM service origin').action(async (baseUrl) => { const result = await defaultKimDecisionRuntime.save({ baseUrl }, 'user'); console.log('K-IM ' + result.baseUrl); });
     // System One（Jev）是辅助决策模型，不走 providers/models，单独一组命令。
     configSet
         .command('system-one-api-key <key>')
@@ -315,6 +338,10 @@ export function registerConfigCommands(program) {
         .command('get <key>')
         .description('获取配置项（如 model）')
         .action(async (key) => {
+        if (key === 'credential-store') {
+            console.log(getCredentialStore());
+            return;
+        }
         const cfg = await loadConfig();
         if (key === 'model') {
             const m = cfg.models[cfg.defaultModelId];

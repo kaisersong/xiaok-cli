@@ -1,3 +1,4 @@
+import { closeConversationActivity } from './close.js';
 import { ACTIVITY_STORAGE_NAMES } from './storage-permissions.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
@@ -8,6 +9,7 @@ import { ConversationActivityAttachedService } from './owner-service.js';
 import { ConversationActivityOwnerClient } from './owner-client.js';
 import { ConversationActivityService } from './service.js';
 import { ConversationMcpActivities } from './mcp.js';
+import { readNativeSessionIdentity } from '../../ai/runtime/session-store/identity.js';
 const NOTICE_KINDS = new Set(['report', 'artifact_available', 'input_required', 'blocked', 'completed', 'failed', 'cancelled']);
 const labels = { accepted: '已接收', queued: '排队中', running: '进行中', blocked: '需要处理', input_required: '等待你的输入', completed: '已完成', failed: '失败', cancelled: '已取消' };
 const plain = (value) => value.replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
@@ -20,11 +22,11 @@ export class CliConversationActivities {
     mcp;
     actor = { requestSource: 'user', actorId: 'cli-user' };
     pending = new Map();
-    unsubscribe;
     stopDisconnect;
     refreshPending;
     through = 0;
     disposed = false;
+    closing;
     pendingPresentation = Promise.resolve();
     profileId;
     static async attach(options) {
@@ -45,18 +47,26 @@ export class CliConversationActivities {
         const profileId = `cli:${createHash('sha256').update(root).digest('hex').slice(0, 24)}`;
         this.profileId = profileId;
         this.stopDisconnect = options.ownerClient?.onDisconnect(epoch => {
-            void probeReplacementOwner(root, epoch, () => this.disposed).then(replaced => {
-                if (replaced && !this.disposed)
-                    options.onOwnerReplaced?.();
-            });
+            void handleOwnerDisconnect(() => probeReplacementOwner(root, epoch, () => this.disposed), () => this.disposed, options);
         });
         this.store = new ConversationActivityStore(join(root, ACTIVITY_STORAGE_NAMES.database), { readOnly: Boolean(options.ownerClient) });
         this.through = this.store.getPresentationCursor(profileId, options.sessionId, 'cli');
-        this.service = options.ownerClient ? new ConversationActivityAttachedService(options.ownerClient, this.actor.actorId) : new ConversationActivityService({ store: this.store, profileId, actorId: this.actor.actorId,
+        const assertAttachedNative = (watch, actor) => {
+            if (this.disposed || actor.requestSource !== 'user' || actor.actorId !== this.actor.actorId)
+                throw Error('activity_actor_forbidden');
+            if (!options.identityPath)
+                throw Error('activity_native_identity_unavailable');
+            const identity = readNativeSessionIdentity(join(options.identityPath, `${options.sessionId}.json`));
+            if (!identity || identity.sessionId !== options.sessionId || watch.origin.profileId !== profileId || watch.origin.threadId !== identity.sessionId
+                || resolve(identity.cwd) !== resolve(options.cwd) || watch.origin.workspaceId !== resolve(identity.cwd))
+                throw Error('activity_thread_forbidden');
+        };
+        const reader = { hasBinding: id => this.mcp?.hasAttentionReaderBinding(id) ?? false, collect: (slot, actor) => this.mcp.collectAttentionInventory(slot, actor), assertCurrent: (slot, actor) => this.mcp.assertAttentionInventoryCurrent(slot, actor) };
+        this.service = options.ownerClient ? new ConversationActivityAttachedService(options.ownerClient, this.actor.actorId, { reader, assertNative: assertAttachedNative, onError: options.onError }) : new ConversationActivityService({ store: this.store, profileId, actorId: this.actor.actorId, attentionReader: reader,
             getThread: threadId => threadId === options.sessionId ? { threadId, profileId, workspaceId: root, deleteState: 'none' } : null,
             canObserveWork: watch => this.mcp.canObserve(watch), onError: options.onError });
         this.mcp = new ConversationMcpActivities({ store: this.store, service: this.service, actorId: this.actor.actorId,
-            ...(options.ownerClient ? { externalObserver: (connection) => connection.activityEndpoint?.config.type !== 'stdio',
+            ...(options.ownerClient ? { assertLocalUserRead: assertAttachedNative, externalObserver: (connection) => connection.activityEndpoint?.config.type !== 'stdio',
                 endpointReady: async (connection) => {
                     const endpoint = connection.activityEndpoint;
                     if (!endpoint || !connection.tasks)
@@ -74,7 +84,6 @@ export class CliConversationActivities {
         void Promise.resolve(this.service.subscribe(options.sessionId, this.actor, () => { void this.refresh().catch(error => options.onError?.(error)); })).then(stop => { if (this.disposed)
             stop();
         else {
-            this.unsubscribe = stop;
             void this.refresh().catch(error => options.onError?.(error));
         } }).catch(error => options.onError?.(error));
         this.service.start();
@@ -130,26 +139,44 @@ export class CliConversationActivities {
             this.options.onError?.(error);
         }
     }
-    async close() { await this.pendingPresentation; this.dispose(); }
-    dispose() {
-        if (this.disposed)
-            return;
+    close() {
+        if (this.closing)
+            return this.closing;
         this.disposed = true;
         this.stopDisconnect?.();
-        this.unsubscribe?.();
-        this.mcp.dispose();
-        this.service.dispose();
-        this.store.close();
         this.pending.clear();
+        this.closing = closeConversationActivity({ mcp: this.mcp, service: this.service, store: this.store, presentationTails: [this.pendingPresentation, ...(this.refreshPending ? [this.refreshPending] : [])] });
+        return this.closing;
     }
+    dispose() {
+        void this.close().catch(error => this.options.onError?.(error));
+    }
+}
+/**
+ * Fire-and-forget reaction to an owner disconnect. Neither the probe, the replacement
+ * callback nor the diagnostics callback may turn it into an unhandled rejection (#145):
+ * a throwing onOwnerReplaced goes to onError, and a throwing onError is dropped.
+ */
+export function handleOwnerDisconnect(probe, disposed, callbacks) {
+    return Promise.resolve().then(probe)
+        .then(replaced => { if (replaced && !disposed())
+        callbacks.onOwnerReplaced?.(); })
+        .catch(error => { try {
+        callbacks.onError?.(error);
+    }
+    catch { } });
 }
 /** A short, read-only attachment provides positive evidence of replacement. */
 export async function probeReplacementOwner(dataRoot, disconnectedEpoch, cancelled = () => false) {
     const deadline = Date.now() + 1500;
     while (!cancelled() && Date.now() < deadline) {
-        const client = new ConversationActivityOwnerClient(dataRoot, 'producer');
+        // Constructing the client re-validates the data root; if that throws (root removed or
+        // no longer private while the owner went away) it must count as "no successor", not
+        // escape as an unhandled rejection from the fire-and-forget disconnect handler (#145).
+        let client;
         let timer;
         try {
+            client = new ConversationActivityOwnerClient(dataRoot, 'producer');
             const status = await Promise.race([
                 client.request('status'),
                 new Promise(resolve => { timer = setTimeout(() => resolve(undefined), Math.max(0, deadline - Date.now())); }),
@@ -160,7 +187,7 @@ export async function probeReplacementOwner(dataRoot, disconnectedEpoch, cancell
         catch { }
         finally {
             clearTimeout(timer);
-            client.dispose();
+            client?.dispose();
         }
         if (!cancelled() && Date.now() < deadline)
             await new Promise(resolve => setTimeout(resolve, Math.min(100, deadline - Date.now())));

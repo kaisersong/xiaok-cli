@@ -3,7 +3,7 @@ import { type BusinessApplicationBinding, type BusinessApplicationObservation } 
 import type { RecipeBinding } from './independent-recipes.js';
 import { type KeyObject } from 'node:crypto';
 import type { PhysicalQuiescenceReceipt, QuiescenceExpectation, QuiescenceAuthority } from '../isolated-execution/physical-quiescence.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type VerificationDependency, type VerificationTuple } from './protocol.js';
 import type { AuthenticatedReceiverReply, createReceiverReplyVerifier } from './receiver-authentication.js';
 import type { ReceiverClockEvidence } from './receiver-store.js';
@@ -89,7 +89,7 @@ export declare function createVerificationAuthority(input: {
             obligationSetRevision: number;
             obligationSetHash: string;
             obligationCount: number;
-            currentVerification: "unavailable" | "valid" | "needs_revalidation";
+            currentVerification: "valid" | "unavailable" | "needs_revalidation";
         }> | undefined;
         getCurrentDependencies(owner: VerificationOwner): VerificationDependency[];
         prepareSettlement(raw: VerificationTuple, context: VerificationMutationContext): void;

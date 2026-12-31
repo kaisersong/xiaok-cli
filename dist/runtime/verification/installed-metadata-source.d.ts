@@ -1,5 +1,7 @@
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type InstalledControllerLifetime } from './installed-controller-lifetime.js';
+/** Only the original Source's validated pending row can issue this classification. */
+export declare function isInstalledMetadataMappingNotReady(error: unknown, database: Database, authorityId: string): boolean;
 export interface InstalledMetadataOwnerSessions {
     readonly uid: number;
     readonly accountId: string;
@@ -54,11 +56,11 @@ export declare function readInstalledMetadataSessionFacts(lifetime: InstalledCon
         state: "active";
     }>[];
     enrollmentPopulation: readonly (Readonly<{
-        table: "obligations" | "verification_profiles" | "verification_registered_owners" | "verification_registered_invocations" | "owner_enrollment_invocation_receipts" | "owner_enrollment_goal_sessions" | "owner_enrollment_intents" | "owner_enrollment_loop_subjects" | "owner_enrollment_intent_contracts" | "owner_enrollment_kswarm_subjects" | "verification_storage_features" | "owner_enrollment_challenges" | "owner_enrollment_requests" | "verification_owners" | "mandatory_observation_checks" | "verification_owner_dependencies" | "owner" | "dependencies" | "registered" | "profile" | "invocations" | "receipts" | "subject" | "storageFeature";
+        table: "owner" | "obligations" | "verification_profiles" | "verification_registered_owners" | "verification_registered_invocations" | "owner_enrollment_invocation_receipts" | "owner_enrollment_goal_sessions" | "owner_enrollment_intents" | "owner_enrollment_loop_subjects" | "owner_enrollment_intent_contracts" | "owner_enrollment_kswarm_subjects" | "verification_storage_features" | "owner_enrollment_challenges" | "owner_enrollment_requests" | "verification_owners" | "mandatory_observation_checks" | "verification_owner_dependencies" | "dependencies" | "registered" | "profile" | "invocations" | "receipts" | "subject" | "storageFeature";
         present: false;
         masterCells: readonly Readonly<Record<string, import("./source-sqlite-cell.js").CapturedSqliteCell>>[];
     }> | Readonly<{
-        table: "obligations" | "verification_profiles" | "verification_registered_owners" | "verification_registered_invocations" | "owner_enrollment_invocation_receipts" | "owner_enrollment_goal_sessions" | "owner_enrollment_intents" | "owner_enrollment_loop_subjects" | "owner_enrollment_intent_contracts" | "owner_enrollment_kswarm_subjects" | "verification_storage_features" | "owner_enrollment_challenges" | "owner_enrollment_requests" | "verification_owners" | "mandatory_observation_checks" | "verification_owner_dependencies" | "owner" | "dependencies" | "registered" | "profile" | "invocations" | "receipts" | "subject" | "storageFeature";
+        table: "owner" | "obligations" | "verification_profiles" | "verification_registered_owners" | "verification_registered_invocations" | "owner_enrollment_invocation_receipts" | "owner_enrollment_goal_sessions" | "owner_enrollment_intents" | "owner_enrollment_loop_subjects" | "owner_enrollment_intent_contracts" | "owner_enrollment_kswarm_subjects" | "verification_storage_features" | "owner_enrollment_challenges" | "owner_enrollment_requests" | "verification_owners" | "mandatory_observation_checks" | "verification_owner_dependencies" | "dependencies" | "registered" | "profile" | "invocations" | "receipts" | "subject" | "storageFeature";
         present: true;
         masterCells: readonly Readonly<Record<string, import("./source-sqlite-cell.js").CapturedSqliteCell>>[];
         schema: readonly {

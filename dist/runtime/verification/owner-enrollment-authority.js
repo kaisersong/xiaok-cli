@@ -1,8 +1,10 @@
+import { registrationRows, registrationVector } from './registration-generic-collector.js';
 import { assertNativeSqliteArrayConstruction } from './native-sqlite-construction-intrinsics.js';
 import { readIntentSqlContract } from './intent-sql-parsing-context.js';
-import { createRegistrationCensusDatabase, REGISTRATION_TABLE_KEYS } from './registration-census-database.js';
+import { createRegistrationCensusDatabase } from './registration-census-database.js';
 import { isDeepStrictEqual as initialIsDeepStrictEqual } from 'node:util';
 const isDeepStrictEqual = initialIsDeepStrictEqual;
+// Fixed startup readers; no caller callbacks, brands, or retained database facts.
 import { captureRegistrationSnapshot } from './registration-value-snapshot.js';
 import { assertKSwarmSqlIntegrity } from './kswarm-sql-integrity.js';
 import { captureKSwarmEnrollmentData } from './kswarm-enrollment-data.js';
@@ -692,18 +694,8 @@ export function createOwnerEnrollmentAuthority(input) {
     // Snapshot actual durable inputs, including inherited owners. This final
     // comparison performs no host callbacks, so even the last clock/profile port
     // cannot swap facts after they were checked and before a read result escapes.
-    function registrationRows(rows) {
-        if (rows.length < 2)
-            return [...rows];
-        return rows.map(row => ({ row, key: json(row) })).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0).map(value => value.row);
-    }
-    function registrationVector(nodes) {
-        const sorted = [...nodes].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-        for (let index = 0; index < sorted.length; index++)
-            if (typeof sorted[index].key !== 'string' || (index > 0 && sorted[index - 1].key === sorted[index].key))
-                throw Error('application_registration_changed');
-        return captureRegistrationSnapshot(sorted);
-    }
+    // This fixed normalizer is lexical/private: it receives only this call's
+    // census results, after the last SQL closing guard. No input crosses finish.
     function registrationReadVector(owner, activation, originalIntent) {
         assertNativeSqliteArrayConstruction();
         if (registrationDatabase) {
@@ -714,66 +706,9 @@ export function createOwnerEnrollmentAuthority(input) {
                     return data.vector;
                 }
             }
-            const census = registrationDatabase.begin(), root = json(owner), pending = [root], identities = new Map(), dependencies = new Map();
-            if (isIntentContractOwner(owner)) {
-                const receipt = census.groups('owner_enrollment_intent_contracts', [root]).get(root)[0];
-                if (receipt || originalIntent) {
-                    const binding = originalIntent ?? readIntentSqlContract(db, receipt.contract_json);
-                    for (const stageId of [null, ...binding.contract.stages.map(stage => stage.stageId)])
-                        pending.push(json({ ...intentHostSubjectOwner({ ...binding.subject, stageId }), profileId: owner.profileId }));
-                }
-            }
-            while (pending.length) {
-                const frontier = [];
-                while (pending.length) {
-                    const key = pending.pop();
-                    if (identities.has(key))
-                        continue;
-                    identities.set(key, JSON.parse(key));
-                    if (identities.size > 4096)
-                        throw Error('application_registration_changed');
-                    frontier.push(key);
-                }
-                const found = census.groups('verification_owner_dependencies', frontier);
-                for (const key of frontier) {
-                    const edges = found.get(key);
-                    dependencies.set(key, edges);
-                    for (const edge of edges)
-                        pending.push(edge.child_key);
-                }
-            }
-            const keys = [...identities.keys()], profileRows = new Map(keys.map(key => [key, census.records('SELECT * FROM main.verification_profiles WHERE profile_id=? OR uid IN (SELECT uid FROM main.verification_registered_owners WHERE owner_key=?) ORDER BY uid', [identities.get(key).profileId, key])])), logicalByOwner = new Map(), logicalKeys = new Set();
-            for (const key of keys) {
-                const identity = identities.get(key), logical = profileRows.get(key).map(p => json({ uid: p.uid, accountGeneration: p.account_id.toUpperCase(), ownerKind: identity.ownerKind, ownerId: identity.ownerId }));
-                logicalByOwner.set(key, logical);
-                for (const value of logical)
-                    logicalKeys.add(value);
-            }
-            const grouped = new Map();
-            for (const table of Object.keys(REGISTRATION_TABLE_KEYS)) {
-                if (table === 'verification_owner_dependencies')
-                    continue;
-                grouped.set(table, census.groups(table, REGISTRATION_TABLE_KEYS[table] === 'logical_owner_key' ? [...logicalKeys] : keys));
-            }
-            const rows = (table, key) => captureRegistrationSnapshot(registrationRows(grouped.get(table).get(key) ?? []), false), storageFeatures = registrationRows(census.records('SELECT * FROM main.verification_storage_features ORDER BY feature')), vectors = [];
-            for (const key of keys) {
-                const identity = identities.get(key), profiles = profileRows.get(key), logical = logicalByOwner.get(key), owners = rows('verification_registered_owners', key), invocations = rows('verification_registered_invocations', key);
-                if (activation && identity.profileId === activation.owner.profileId)
-                    for (const profile of profiles)
-                        profile.state = 'active';
-                if (activation && key === json(activation.owner)) {
-                    for (const row of owners)
-                        row.state = 'active';
-                    for (const row of invocations)
-                        if (activation.invocations.some(v => json(v) === row.invocation_json))
-                            row.state = 'active';
-                }
-                vectors.push({ key, profiles, dependencies: registrationRows(dependencies.get(key)), intents: registrationRows(logical.flatMap(value => rows('owner_enrollment_intents', value))), owner: owners, verification: rows('verification_owners', key), mandatory: rows('mandatory_observation_checks', key), invocations, invocationReceipts: rows('owner_enrollment_invocation_receipts', key), goalSessions: rows('owner_enrollment_goal_sessions', key), loopSubjects: rows('owner_enrollment_loop_subjects', key), intentContracts: rows('owner_enrollment_intent_contracts', key), kswarmSubjects: registrationRows(logical.flatMap(value => rows('owner_enrollment_kswarm_subjects', value))), storageFeatures: captureRegistrationSnapshot(storageFeatures), migration: rows('migration_publication_intents', key), application: rows('verification_application_pointers', key), history: rows('verification_application_history', key), transitions: rows('verification_application_transitions', key) });
-            }
-            census.finish();
-            const vector = registrationVector(vectors);
-            registrationEvidence.set(vector, census.evidence);
-            return vector;
+            const data = registrationDatabase.collectGenericRegistrationData(owner, activation, originalIntent);
+            registrationEvidence.set(data.vector, data.evidence);
+            return data.vector;
         }
         const root = json(owner), pending = [root], seen = new Set(), vectors = [];
         // Intent admission checks the complete immutable parent contract, not merely

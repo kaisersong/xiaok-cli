@@ -4,6 +4,13 @@ import type { VerificationOwner } from './proof-authority.js';
 /** Fixed installed publisher, with no endpoint/profile/key override. This cannot
  * project a completion into a caller-owned legacy store. */
 export declare function createInstalledCompletionPublisher(raw: Pick<VerificationOwner, 'ownerKind' | 'ownerId'>, requestSource: PublicationSource): Readonly<{
+    readCurrentPayload(signal?: AbortSignal): Promise<Readonly<{
+        observation: Readonly<OwnerPublicationObservation>;
+        payload: null;
+    }> | Readonly<{
+        observation: Readonly<OwnerPublicationObservation>;
+        payload: Readonly<import("./publication-client.js").PublishedPayload>;
+    }>>;
     readArtifact(observation: Readonly<OwnerPublicationObservation>, selection: PublishedArtifactSelection, signal?: AbortSignal): Promise<any>;
     readPayload(observation: Readonly<OwnerPublicationObservation>, signal?: AbortSignal): Promise<Readonly<import("./publication-client.js").PublishedPayload>>;
     observe(signal?: AbortSignal): Promise<Readonly<OwnerPublicationObservation>>;

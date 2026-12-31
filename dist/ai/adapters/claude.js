@@ -1,7 +1,10 @@
+import { resolveClonedModel } from '../providers/deepseek-models.js';
+import { createOriginalModelSdkAttemptTransport, finishOriginalModelSdkAttempt } from '../runtime/original-model-sdk-attempt.js';
 import { resolveObservationProviderDisclosure } from '../../runtime/sol-pi/observation-execution-scope.js';
 import { createProviderDisclosureFetch, getProviderDisclosureSignal, assertProviderDisclosureActive, disposeProviderDisclosureContext } from '../../runtime/sol-pi/provider-disclosure.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isAbortError } from '../runtime/abort-utils.js';
+import { CompactionResponseError } from '../runtime/compaction-response.js';
 import { resolveClonedCapabilityOverrides } from './catalog-identity.js';
 const MAX_RETRIES = 3;
 const CLAUDE_REQUEST_MAX_OUTPUT_TOKENS = 8192;
@@ -55,6 +58,7 @@ async function sleep(ms, signal) {
         await new Promise(resolve => setTimeout(resolve, ms));
 }
 export class ClaudeAdapter {
+    credentialResolver;
     client;
     apiKey;
     baseUrl;
@@ -62,7 +66,8 @@ export class ClaudeAdapter {
     catalogIdentity;
     model;
     clientPromise = null;
-    constructor(apiKey, model = 'claude-opus-4-6', baseUrl, capabilityOverrides, catalogIdentity) {
+    constructor(apiKey, model = 'claude-opus-4-6', baseUrl, capabilityOverrides, catalogIdentity, credentialResolver) {
+        this.credentialResolver = credentialResolver;
         this.apiKey = apiKey;
         this.baseUrl = baseUrl;
         this.capabilityOverrides = capabilityOverrides;
@@ -76,22 +81,25 @@ export class ClaudeAdapter {
         return this.capabilityOverrides ?? {};
     }
     getOutputTokenReserve() { return CLAUDE_REQUEST_MAX_OUTPUT_TOKENS; }
-    cloneWithModel(model) {
-        return new ClaudeAdapter(this.apiKey, model, this.baseUrl, resolveClonedCapabilityOverrides(model, this.capabilityOverrides, this.catalogIdentity), this.catalogIdentity);
+    cloneWithModel(requestedModel) {
+        const model = resolveClonedModel(requestedModel, this.catalogIdentity, 'anthropic', this.baseUrl);
+        return new ClaudeAdapter(this.apiKey, model, this.baseUrl, resolveClonedCapabilityOverrides(model, this.capabilityOverrides, this.catalogIdentity), this.catalogIdentity, this.credentialResolver);
     }
     async getClient() {
+        const credentials = this.credentialResolver?.();
         if (this.client) {
             return this.client;
         }
         if (!this.clientPromise) {
             this.clientPromise = import('@anthropic-ai/sdk').then(({ default: AnthropicSdk }) => {
                 const client = new AnthropicSdk({
-                    apiKey: this.apiKey,
+                    apiKey: credentials?.apiKey ?? this.apiKey,
                     baseURL: this.baseUrl,
                     maxRetries: MAX_RETRIES,
-                    ...(isKimiCodingEndpoint(this.baseUrl)
-                        ? { defaultHeaders: buildKimiCompatHeaders() }
-                        : {}),
+                    defaultHeaders: {
+                        ...(credentials?.headers ?? {}),
+                        ...(isKimiCodingEndpoint(this.baseUrl) ? buildKimiCompatHeaders() : {}),
+                    },
                 });
                 this.client = client;
                 return client;
@@ -201,85 +209,128 @@ export class ClaudeAdapter {
             input_schema: t.inputSchema,
             cache_control: t.cache_control,
         }));
-        const sharedClient = await this.getClient();
-        const client = options?.providerDisclosure
-            ? sharedClient.withOptions({ fetch: createProviderDisclosureFetch(options.providerDisclosure, globalThis.fetch.bind(globalThis)) })
-            : sharedClient;
-        const stream = client.messages.stream({
-            model: this.model,
-            max_tokens: options?.maxOutputTokens ?? CLAUDE_REQUEST_MAX_OUTPUT_TOKENS,
-            system: (options?.promptCache?.systemPrompt ?? systemPrompt),
-            messages: anthropicMessages,
-            tools: anthropicTools.length > 0 ? anthropicTools : undefined,
-        }, { signal });
-        // Buffer for tool_use arguments
-        const toolBuffers = new Map();
-        for await (const event of stream) {
-            if (event.type === 'message_start') {
-                // 输出 usage 信息
-                const usage = event.message.usage;
-                if (usage) {
-                    yield {
-                        type: 'usage',
-                        usage: {
-                            inputTokens: usage.input_tokens ?? 0,
-                            outputTokens: usage.output_tokens ?? 0,
-                            cacheCreationInputTokens: usage.cache_creation_input_tokens ?? undefined,
-                            cacheReadInputTokens: usage.cache_read_input_tokens ?? undefined,
-                        },
-                    };
+        const modelPhysical = createOriginalModelSdkAttemptTransport(signal, options?.providerDisclosure);
+        let originalFailure;
+        try {
+            const sharedClient = await this.getClient();
+            const physicalFetch = modelPhysical?.fetch ?? globalThis.fetch.bind(globalThis);
+            const client = options?.providerDisclosure || modelPhysical
+                ? sharedClient.withOptions({ fetch: options?.providerDisclosure ? createProviderDisclosureFetch(options.providerDisclosure, physicalFetch) : physicalFetch, ...(modelPhysical ? { maxRetries: 0 } : {}) })
+                : sharedClient;
+            const parameters = {
+                model: this.model,
+                max_tokens: options?.maxOutputTokens ?? CLAUDE_REQUEST_MAX_OUTPUT_TOKENS,
+                system: (options?.promptCache?.systemPrompt ?? systemPrompt),
+                messages: anthropicMessages,
+                tools: anthropicTools.length > 0 ? anthropicTools : undefined,
+            };
+            // The high-level MessageStream uses this exact low-level SDK entry. This
+            // consumer needs raw events, not its additional lazy-input accumulator.
+            const stream = modelPhysical
+                ? await modelPhysical.createAnthropic(client, { ...parameters, stream: true })
+                : client.messages.stream(parameters, { signal });
+            let terminal = false;
+            let incompleteSummary = false;
+            let stopReason;
+            // Buffer for tool_use arguments
+            const toolBuffers = new Map();
+            for await (const event of stream) {
+                if (options?.requireCompleteResponse && terminal && event.type !== 'message_delta')
+                    incompleteSummary = true;
+                if (event.type === 'message_start') {
+                    // 输出 usage 信息
+                    const usage = event.message.usage;
+                    if (usage) {
+                        yield {
+                            type: 'usage',
+                            usage: {
+                                inputTokens: usage.input_tokens ?? 0,
+                                outputTokens: usage.output_tokens ?? 0,
+                                cacheCreationInputTokens: usage.cache_creation_input_tokens ?? undefined,
+                                cacheReadInputTokens: usage.cache_read_input_tokens ?? undefined,
+                            },
+                        };
+                    }
                 }
-            }
-            else if (event.type === 'content_block_start' && event.content_block.type === 'tool_use') {
-                toolBuffers.set(event.index, {
-                    id: event.content_block.id,
-                    name: event.content_block.name,
-                    jsonBuffer: '',
-                });
-            }
-            else if (event.type === 'content_block_delta') {
-                const delta = event.delta;
-                if (delta.type === 'text_delta') {
-                    yield { type: 'text', delta: delta.text };
+                else if (event.type === 'content_block_start' && event.content_block.type === 'tool_use') {
+                    if (options?.requireCompleteResponse)
+                        incompleteSummary = true;
+                    toolBuffers.set(event.index, {
+                        id: event.content_block.id,
+                        name: event.content_block.name,
+                        jsonBuffer: '',
+                    });
                 }
-                else if (delta.type === 'input_json_delta') {
+                else if (event.type === 'content_block_delta') {
+                    const delta = event.delta;
+                    if (delta.type === 'text_delta') {
+                        yield { type: 'text', delta: delta.text };
+                    }
+                    else if (delta.type === 'input_json_delta') {
+                        const buf = toolBuffers.get(event.index);
+                        if (buf) {
+                            buf.jsonBuffer += delta.partial_json;
+                            if (buf.name === 'render_ui' && tools.some(tool => tool.name === 'render_ui')) {
+                                if (buf.jsonBuffer.length > 1_000_000)
+                                    throw Error('UI payload limit');
+                                if (delta.partial_json.includes('}'))
+                                    yield { type: 'ui_preview', id: buf.id, input: buf.jsonBuffer };
+                            }
+                        }
+                    }
+                }
+                else if (event.type === 'content_block_stop') {
                     const buf = toolBuffers.get(event.index);
-                    if (buf)
-                        buf.jsonBuffer += delta.partial_json;
-                }
-            }
-            else if (event.type === 'content_block_stop') {
-                const buf = toolBuffers.get(event.index);
-                if (buf) {
-                    let input = {};
-                    try {
-                        input = JSON.parse(buf.jsonBuffer || '{}');
+                    if (buf) {
+                        let input = {};
+                        try {
+                            input = JSON.parse(buf.jsonBuffer || '{}');
+                        }
+                        catch {
+                            input = { _raw: buf.jsonBuffer };
+                        }
+                        yield { type: 'tool_use', id: buf.id, name: buf.name, input };
+                        toolBuffers.delete(event.index);
                     }
-                    catch {
-                        input = { _raw: buf.jsonBuffer };
+                }
+                else if (event.type === 'message_delta') {
+                    if (event.delta.stop_reason != null) {
+                        if (terminal)
+                            incompleteSummary = true;
+                        stopReason = String(event.delta.stop_reason);
                     }
-                    yield { type: 'tool_use', id: buf.id, name: buf.name, input };
-                    toolBuffers.delete(event.index);
+                    // 更新 usage 信息
+                    const usage = event.usage;
+                    if (usage) {
+                        yield {
+                            type: 'usage',
+                            usage: {
+                                inputTokens: 0, // message_delta 只包含 output tokens
+                                outputTokens: usage.output_tokens ?? 0,
+                            },
+                        };
+                    }
+                    if (!options?.requireCompleteResponse && options?.maxOutputTokens !== undefined && ['max_tokens', 'model_context_window_exceeded'].includes(String(event.delta.stop_reason)))
+                        throw new Error('memory_output_incomplete');
+                }
+                else if (event.type === 'message_stop') {
+                    terminal = true;
+                    if (!options?.requireCompleteResponse)
+                        yield { type: 'done' };
                 }
             }
-            else if (event.type === 'message_delta') {
-                // 更新 usage 信息
-                const usage = event.usage;
-                if (usage) {
-                    yield {
-                        type: 'usage',
-                        usage: {
-                            inputTokens: 0, // message_delta 只包含 output tokens
-                            outputTokens: usage.output_tokens ?? 0,
-                        },
-                    };
-                }
-                if (options?.maxOutputTokens !== undefined && ['max_tokens', 'model_context_window_exceeded'].includes(String(event.delta.stop_reason)))
-                    throw new Error('memory_output_incomplete');
-            }
-            else if (event.type === 'message_stop') {
+            if (options?.requireCompleteResponse) {
+                if (!terminal || incompleteSummary || toolBuffers.size > 0 || !['end_turn', 'stop_sequence'].includes(stopReason ?? ''))
+                    throw new CompactionResponseError('provider_incomplete');
                 yield { type: 'done' };
             }
+        }
+        catch (raw) {
+            originalFailure = { raw };
+            throw raw;
+        }
+        finally {
+            await finishOriginalModelSdkAttempt(modelPhysical, originalFailure);
         }
     }
 }

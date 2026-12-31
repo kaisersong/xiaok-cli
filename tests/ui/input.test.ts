@@ -62,7 +62,7 @@ describe('getSlashCommands', () => {
     expect(commands.filter(command => /^\/mode(?: |$)/.test(command.cmd))).toEqual([{ cmd: '/mode', desc: '设置权限模式' }]);
     expect(commands).toContainEqual({ cmd: '/reminder', desc: 'Manage reminders: create, list, or cancel' });
     expect(commands).toContainEqual({ cmd: '/skills-reload', desc: '强制刷新 skill 目录（通常不需要，默认会自动热更新）' });
-    expect(commands).toContainEqual({ cmd: '/yzjchannel', desc: '连接嵌入式云之家 channel' });
+    expect(commands.some(command => command.cmd === '/yzjchannel')).toBe(false);
     expect(commands).toContainEqual({ cmd: '/help', desc: '查看可用命令和 skills' });
     expect(commands).toContainEqual({ cmd: '/version', desc: '查看版本与详细构建信息' });
     expect(commands).toContainEqual({ cmd: '/statusline', desc: '打开状态栏菜单，勾选字段、排序和预览' });
@@ -75,7 +75,7 @@ describe('getSlashCommands', () => {
     expect(commands.some((command) => command.cmd === '/remind')).toBe(false);
     expect(commands.some((command) => command.cmd === '/reminders')).toBe(false);
     expect(commands.some((command) => command.cmd === '/reminder-cancel')).toBe(false);
-    expect(commands.length).toBe(15);
+    expect(commands.length).toBe(14);
   });
 
   it('should include skills in command list', () => {
@@ -91,7 +91,7 @@ describe('getSlashCommands', () => {
     const commands = getSlashCommands(skills);
 
     expect(commands).toContainEqual({ cmd: '/test-skill', desc: 'A test skill' });
-    expect(commands.length).toBe(16); // 15 base + 1 skill
+    expect(commands.length).toBe(15); // 14 base + 1 skill
   });
 
   it('should sort commands alphabetically', () => {
@@ -129,7 +129,7 @@ describe('getSlashCommands', () => {
 
     const commands = getSlashCommands(skills);
 
-    expect(commands.length).toBe(18); // 15 base + 3 skills
+    expect(commands.length).toBe(17); // 14 base + 3 skills
   });
 
   it('builds base slash commands from shared chat command metadata rather than a local constant table', () => {
@@ -926,8 +926,8 @@ describe('InputReader', () => {
 
       const commands = getSlashCommands(skills);
 
-      // 15 base commands + 20 skills = 35 total
-      expect(commands.length).toBe(35);
+      // 14 base commands + 20 skills = 34 total
+      expect(commands.length).toBe(34);
     });
 
     it('should preserve command descriptions', () => {

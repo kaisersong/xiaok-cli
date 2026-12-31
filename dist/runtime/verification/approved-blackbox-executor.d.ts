@@ -1,5 +1,5 @@
 import type { ExecutionWriteContext } from './execution-command-dispatch.js';
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type createDockerRunner } from '../isolated-execution/docker-runner.js';
 import type { QuiescenceAuthority } from '../isolated-execution/physical-quiescence.js';
 import type { ApprovedBlackboxStager } from './approved-blackbox-stager.js';

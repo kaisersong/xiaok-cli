@@ -218,8 +218,7 @@ export async function waitForProcessExit(pid, timeoutMs = PROCESS_EXIT_TIMEOUT_M
             return;
         }
         await new Promise((resolve) => {
-            const timer = setTimeout(resolve, PROCESS_EXIT_POLL_MS);
-            timer.unref?.();
+            setTimeout(resolve, PROCESS_EXIT_POLL_MS);
         });
     }
     try {
@@ -239,8 +238,7 @@ export async function waitForProcessExit(pid, timeoutMs = PROCESS_EXIT_TIMEOUT_M
             return;
         }
         await new Promise((resolve) => {
-            const timer = setTimeout(resolve, PROCESS_EXIT_POLL_MS);
-            timer.unref?.();
+            setTimeout(resolve, PROCESS_EXIT_POLL_MS);
         });
     }
     throw new Error(`MCP server child process ${pid} remained alive after SIGKILL`);

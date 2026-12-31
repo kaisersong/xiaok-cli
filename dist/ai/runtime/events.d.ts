@@ -25,6 +25,7 @@ export type AgentRuntimeEvent = {
     attempt: number;
     delayMs: number;
     remainingMs: number;
+    failure?: import('./model-failure.js').ModelFailureDiagnostic;
 } | {
     type: 'assistant_text';
     runId: string;

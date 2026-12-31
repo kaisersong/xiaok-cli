@@ -42,7 +42,6 @@ desktop/renderer/src/components/ArtifactEditableViewer.tsx
 desktop/renderer/src/components/ArtifactIframe.tsx
 desktop/renderer/src/components/CanvasPanel.tsx
 desktop/renderer/src/components/CanvasPreview.tsx
-desktop/renderer/src/components/ChannelsSettingsContent.tsx
 desktop/renderer/src/components/ChatInput.tsx
 desktop/renderer/src/components/ChatShell.tsx
 desktop/renderer/src/components/ChatView.tsx
@@ -71,9 +70,6 @@ desktop/renderer/src/components/projects/WorkflowStatusStrip.tsx
 desktop/renderer/src/components/settings/AdvancedSettings.tsx
 desktop/renderer/src/components/settings/ConnectorsSettings.tsx
 desktop/renderer/src/components/settings/DesignTokensSettings.tsx
-desktop/renderer/src/components/settings/DesktopQQSettingsPanel.tsx
-desktop/renderer/src/components/settings/DesktopTelegramSettingsPanel.tsx
-desktop/renderer/src/components/settings/DesktopWeixinSettingsPanel.tsx
 desktop/renderer/src/components/settings/DeveloperSettings.tsx
 desktop/renderer/src/components/settings/GeneralSettings.tsx
 desktop/renderer/src/components/settings/LocalMemoryStatsCard.tsx
@@ -149,14 +145,6 @@ desktop/tests/renderer/project-workflow-status.test.tsx
 desktop/tests/renderer/room-workspace-surface.test.tsx
 desktop/tests/renderer/sidebar-update-reminder.test.tsx
 desktop/tests/renderer/workspace-execution-drafts.bdd.test.tsx
-mobile/ios/XiaokMobile.xcodeproj/project.pbxproj
-mobile/ios/XiaokMobile/AppLocalization.swift
-mobile/ios/XiaokMobile/ContentView.swift
-mobile/ios/XiaokMobile/MobileGatewayClient.swift
-mobile/ios/XiaokMobile/Models.swift
-mobile/ios/XiaokMobile/XiaokAppStore.swift
-mobile/ios/XiaokMobileTests/XiaokMobileModelTests.swift
-mobile/ios/XiaokMobileUITests/XiaokMobileUITests.swift
 scripts/evals/decision_provider/decision_service.py
 scripts/evals/decision_provider/test_decision_service.py
 scripts/evals/graphiti-knowledge/fixtures/scale/corpus.json
@@ -177,7 +165,6 @@ src/ai/runtime/provider-private-projection.ts
 src/ai/tools/computer-use.ts
 src/ai/tools/index.ts
 src/commands/chat.ts
-src/commands/yzj.ts
 src/platform/runtime/context.ts
 src/platform/worktrees/manager.ts
 src/runtime/conversation-activity/owner-host.ts
@@ -200,7 +187,6 @@ tests/ai/providers/registry.test.ts
 tests/ai/runtime/agent-runtime.test.ts
 tests/ai/runtime/session-store.test.ts
 tests/ai/tools/index.test.ts
-tests/channels/embedded-yzj.test.ts
 tests/commands/chat-cli-multi-agent-e2e.test.ts
 tests/commands/chat-interactive-runtime.test.ts
 tests/commands/chat-skill-runtime.release.test.ts
@@ -254,15 +240,6 @@ desktop/tests/main/publication-cua-source-controls.test.ts
 desktop/tests/renderer/desktop-settings-loops.test.tsx
 desktop/tests/renderer/meeting-actions10-consumers.test.tsx
 desktop/tests/renderer/meeting-recorder-ack.test.tsx
-handoff/2026-10-11-kk-resume.md
-handoff/checkpoint-scope-20261011.json
-handoff/evidence/xiaok-automation-config-manifest-20261012.json
-handoff/evidence/xiaok-channel-mcp-readonly-recovery-manifest-20261012.json
-handoff/evidence/xiaok-meeting-readonly-recovery-manifest-20261012.json
-handoff/evidence/xiaok-mobile-signin-manifest-20261012.json
-handoff/evidence/xiaok-parallel-batch15-manifest-20261012.json
-handoff/evidence/xiaok-skills-readonly-recovery-manifest-20261012.json
-handoff/original-staged-state-20261011.patch
 scripts/evals/sol-pi/paired-run.mjs
 scripts/qa/macos-real-upgrade.mjs
 src/ai/runtime/provider-private-data.ts

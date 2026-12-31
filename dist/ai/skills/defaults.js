@@ -6,6 +6,9 @@ export function getBuiltinSkillRoots() {
     const cwdRoot = join(process.cwd(), 'data', 'skills');
     const candidates = [
         cwdRoot,
+        ...(process.resourcesPath
+            ? [join(process.resourcesPath, 'skills')]
+            : []),
         join(__dirname, '../../../data/skills'),
         join(__dirname, '../../../../data/skills'),
     ].filter((candidate, index, all) => existsSync(candidate) && all.indexOf(candidate) === index);
@@ -13,4 +16,12 @@ export function getBuiltinSkillRoots() {
         return candidates;
     }
     return [join(__dirname, '../../../data/skills')];
+}
+/** Packaged/source-owned skill roots; never consult the process working directory. */
+export function getBundledSkillRoots() {
+    return [
+        ...(process.resourcesPath
+            ? [join(process.resourcesPath, 'skills')] : []),
+        join(__dirname, '../../../data/skills'), join(__dirname, '../../../../data/skills'),
+    ].filter((candidate, index, all) => existsSync(candidate) && all.indexOf(candidate) === index);
 }

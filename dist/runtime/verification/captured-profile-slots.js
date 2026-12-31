@@ -1,3 +1,4 @@
+import { LOOP_ASSISTANT_PRODUCT_TABLES } from './loop-assistant-product-source-schema.js';
 import { capturedGoalTaskKey } from './captured-goal-task-key.js';
 import { profileKeys, profileRecord } from './captured-profile-relations.js';
 /** Independent input catalogue. It never calls the relation projector. */
@@ -110,7 +111,7 @@ export class CapturedProfileSlots {
     } }); }
     fact(family, value) {
         const f = profileRecord(value);
-        if (['loop', 'groups', 'artifact', 'kswarm'].includes(family)) {
+        if (['loop', 'groups', 'artifact', 'kswarm', 'timed', 'budget', 'broker'].includes(family)) {
             this.stream(family, f);
             return;
         }
@@ -174,7 +175,7 @@ export class CapturedProfileSlots {
     stream(family, e) {
         const kind = String(e.kind), wide = family === 'groups' || family === 'loop';
         const keys = {
-            'source-start': ['kind', 'sourceId', 'snapshotHash', ...(family === 'groups' ? ['userVersion'] : wide ? [] : ['format'])],
+            'source-start': ['kind', 'sourceId', 'snapshotHash', ...(family === 'groups' ? ['userVersion'] : wide ? [] : ['format']), ...(family === 'broker' ? ['schemaVersion'] : [])],
             'table-start': ['kind', 'sourceId', 'table', 'columns'], 'table-end': ['kind', 'sourceId', 'table', 'count'],
             row: wide ? ['kind', 'sourceId', 'table', 'ordinal', 'rowid', 'cells', 'parsed', 'references', ...(family === 'groups' ? ['unmapped', 'observationDeclarations'] : ['embeddedTasks'])] : ['kind', 'sourceId', 'table', 'rowid', 'record', 'references', ...(family === 'artifact' ? ['parsedMetadata'] : [])],
             'source-end': wide ? ['kind', 'sourceId', 'snapshotHash', 'tables'] : ['kind', 'sourceId', 'counts'], complete: ['kind', 'sources', 'digest', ...(wide ? ['version'] : [])]
@@ -185,6 +186,12 @@ export class CapturedProfileSlots {
         if (kind !== 'row')
             return;
         const s = String(e.sourceId), p = `${String(e.table)}[${String(e.rowid)}]`;
+        if (family === 'loop' && [...LOOP_ASSISTANT_PRODUCT_TABLES, 'assistant_calendar_connection', 'assistant_calendar_generations', 'assistant_calendar_memory_settings', 'assistant_derived_run_markers', 'assistant_derived_lineage'].includes(String(e.table))) {
+            const cells = profileRecord(e.cells);
+            for (const name of Object.keys(cells))
+                if (profileRecord(cells[name]).type !== 'null')
+                    this.gap(s, p + '.' + name, cells[name]);
+        }
         this.each(e.references, (r, i) => { if (wide)
             this.ref(s, p + `.references[${i}]`, String(r.namespace), r.id);
         else {
@@ -201,9 +208,25 @@ export class CapturedProfileSlots {
         }
         if (family === 'loop')
             this.each(e.embeddedTasks, (r, i) => { this.task(r.declaration, s, p + `.embeddedTasks[${i}].declaration`); this.gap(s, p + `.embeddedTasks[${i}].completionObservation`, r.completionObservation); });
+        if (family === 'budget' || family === 'broker') {
+            const record = profileRecord(e.record);
+            for (const name of Object.keys(record))
+                if (profileRecord(record[name]).type !== 'null')
+                    this.gap(s, p + '.' + name, record[name]);
+        }
+        if (family === 'timed') {
+            const record = profileRecord(e.record);
+            for (const name of ['trigger_json', 'executor_json', 'policy_json', 'decision_json', 'record_json', 'event_json'])
+                if (record[name] && profileRecord(record[name]).type !== 'null')
+                    this.gap(s, p + '.' + name, record[name]);
+        }
         if (family === 'artifact' && e.parsedMetadata !== null)
             this.gap(s, p + '.parsedMetadata', e.parsedMetadata);
-        if (family === 'kswarm' && profileRecord(e.record).state_json)
-            this.gap(s, p + '.state_json', true);
+        if (family === 'kswarm') {
+            const record = profileRecord(e.record);
+            for (const name of Object.keys(record))
+                if (profileRecord(record[name]).type !== 'null')
+                    this.gap(s, p + '.' + name, record[name]);
+        }
     }
 }

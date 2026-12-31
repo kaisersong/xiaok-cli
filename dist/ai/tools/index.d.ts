@@ -1,11 +1,18 @@
 import { type ToolDescriptionMetadata, type ToolDiscovery } from '../../shared/tool-description-metadata.js';
-import type { Tool, ToolDefinition, ToolExecutionContext, ToolPermissionGrant } from '../../types.js';
+import type { Tool, ToolDefinition, ToolExecutionContext, ToolExecutionFact, ToolPermissionGrant } from '../../types.js';
 import { PermissionManager } from '../permissions/manager.js';
 import { type HooksRunner } from '../../runtime/hooks-runner.js';
 import type { CapabilityRegistry } from '../../platform/runtime/capability-registry.js';
 import type { GuardDecision } from '../../runtime/guards/policy.js';
 import { type WorkspaceToolOptions } from './read.js';
 import { type BashApprovalOptions } from './bash.js';
+/** Read-only identity of the actual prepared Registry invocation. Fields on
+ * ToolExecutionContext never mint this token or a permission guard. */
+export declare function readCurrentOriginalToolProcessAuthorization(): object | null;
+export declare function assertOriginalToolProcessAuthorizationCurrent(token: unknown): void;
+/** Final local membership cut only. The immediately preceding full current
+ * check remains required; this does not consult public context callbacks. */
+export declare function assertOriginalToolProcessAuthorizationLocal(token: unknown): void;
 export declare function buildToolList(skillTool?: Tool, workspace?: WorkspaceToolOptions, extraTools?: Tool[], metadataSink?: Map<Tool, ToolDescriptionMetadata>, bashApproval?: BashApprovalOptions): Tool[];
 /** Host-owned routing boundary. It is not a model parameter or permission grant. */
 export interface CompoundRegistryExecutionPort {
@@ -25,8 +32,15 @@ export interface CompoundRegistryExecutionPort {
     }): Promise<string>;
 }
 export interface RegistryOptions {
+    /** Main-only restrictions. Undefined results grant no permission by themselves. */
+    /** Exact fixed Main local executors only; never a Native/role permission. */
+    settledLocalExecutors?: ReadonlyMap<Tool, Tool['execute']>;
+    assertContextAdmission?: () => void;
+    recordUnprovenEffect?: (toolName: string) => void;
     /** Host-only review role; native object identity is the sole admission authority. */
     nativeReadonlyOnly?: boolean;
+    /** Host-only readonly model boundary: every admitted tool needs path scope. */
+    requireSandboxScope?: boolean;
     compoundExecution?: CompoundRegistryExecutionPort;
     toolIdleTimeoutMs?: number;
     capabilityRegistry?: CapabilityRegistry;
@@ -84,6 +98,7 @@ export type ToolPreparationResult = {
     readonly reason: ToolPreparationStopReason;
     readonly message: string;
 };
+export declare function isScopedNativeReadonlyRegistry(registry: unknown): boolean;
 export declare class ToolRegistry {
     #private;
     get isNativeReadonlyOnly(): boolean;
@@ -130,6 +145,8 @@ export declare class ToolRegistry {
     }): ToolRegistry;
     private createObservationFork;
     getToolDefinitions(): ToolDefinition[];
+    /** Tightening only: seal the actual normalized options owned by this registry. */
+    protected sealRegistryOptions(): void;
     /** Subclasses must run complete readonly admission before publishing any state. */
     protected preflightToolRegistration(tool: Tool): void;
     registerTool(tool: Tool, description?: ToolDescriptionMetadata): void;
@@ -182,4 +199,4 @@ export declare const TOOL_CANCELLED_PREFIX = "\uFF08\u5DF2\u53D6\u6D88: ";
  * Widening that one has a much larger blast radius and no test reachability,
  * so it is tracked as follow-up work rather than folded in here.
  */
-export declare function isSuccessfulModelToolResult(result: string): boolean;
+export declare function isSuccessfulModelToolResult(result: string, commandFact?: ToolExecutionFact): boolean;

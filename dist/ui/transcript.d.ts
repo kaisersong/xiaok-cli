@@ -96,6 +96,7 @@ export declare class FileTranscriptLogger implements TranscriptLogger {
     private readonly lease;
     private suppressDepth;
     private closed;
+    private detached;
     private outputCapWarned;
     private readonly exitHandler;
     private constructor();
@@ -104,6 +105,15 @@ export declare class FileTranscriptLogger implements TranscriptLogger {
     beginSuppress(): void;
     endSuppress(): void;
     record(event: TranscriptEvent): void;
+    /**
+     * record() runs inside the stdout/stderr capture and input dispatch, so a throw here
+     * escapes into whatever wrote to the terminal and ends in handleFatalError ->
+     * process.exit(1). appendFileSync creates a missing file, so ENOENT means the transcript
+     * directory itself is gone (removed by teardown or by the user while the session was
+     * still finalizing): degrade to "no transcript" instead of crashing the session.
+     * Every other error still throws; disk-full or permission problems stay visible.
+     */
+    private append;
     private transcriptAtOutputCap;
     recordOutput(stream: 'stdout' | 'stderr', chunk: string): void;
     close(): void;

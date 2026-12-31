@@ -1,1 +1,1 @@
-export declare function acquireSaveLock(path: string): () => void;
+export declare function acquireSaveLock(path: string, context?: object): () => void;

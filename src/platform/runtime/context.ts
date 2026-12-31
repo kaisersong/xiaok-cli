@@ -616,7 +616,7 @@ function buildConflictHealthEntry(conflict: McpServerConfigConflict): PlatformCa
 }
 
 function collectLspSeedDocuments(cwd: string): Array<{ uri: string; languageId: string; text: string }> {
-  const candidates = ['src/index.ts', 'src/commands/chat.ts', 'src/commands/yzj.ts', 'tsconfig.json']
+  const candidates = ['src/index.ts', 'src/commands/chat.ts', 'tsconfig.json']
     .map((relativePath) => join(cwd, relativePath));
   const docs: Array<{ uri: string; languageId: string; text: string }> = [];
 

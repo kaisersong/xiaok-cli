@@ -39,6 +39,9 @@ export interface AgentRuntimeOptions {
     providerSurfaceKind?: Extract<ProviderConversationSurfaceKind, 'cli-chat-task' | 'cli-subagent'>;
 }
 export declare class AgentRuntime {
+    private readonly restoredProviderHistory;
+    captureRestoredProviderHistory(): boolean;
+    assertCompactionAllowed(): void;
     private readonly modelPhysicalOwner;
     private readonly semanticCompactionOwner?;
     private readonly onSemanticCompactionOutcome?;

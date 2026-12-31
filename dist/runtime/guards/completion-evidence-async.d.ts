@@ -4,7 +4,7 @@ export interface EvidenceIoOptions {
     /** Host-owned absolute-deadline check, also at IO microtask boundaries. */
     assertActive?(): void;
     /** Receives the original SDK Promise, before any continuation/abort wrapper. */
-    trackPending(raw: Promise<unknown>): void;
+    trackPending(raw: Promise<unknown>, originalFileOperation?: object): void;
 }
 export declare function throwEvidenceAbort(signal: AbortSignal): void;
 export declare function assertEvidenceActive(options: EvidenceIoOptions): void;

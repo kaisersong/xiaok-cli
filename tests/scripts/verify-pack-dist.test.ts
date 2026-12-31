@@ -13,11 +13,6 @@ const buildFiles: Record<string, string> = {
   'build-info.js': 'export const BUILD_TIME = null;\n',
   'commands/chat.js': 'export const approval = false;\n',
   'commands/project-rule-adoption.js': 'export const adoption = true;\n',
-  'channels/turn-origin.js': 'export const origin = true;\n',
-  'channels/sender-allowlist.js': 'export const guard = true;\n',
-  'channels/embedded-yzj.js': '// getTurnOrigin SenderAllowlistGuard\n',
-  'ai/runtime/runtime-facade.js': '// runWithTurnOrigin\n',
-  'commands/yzj.js': '// allowedSenders\n',
   'ai/permissions/workspace.js': '// realpathSync\n',
 };
 let sha: string;
@@ -50,17 +45,13 @@ describe('actual verify-pack-dist ordinary gates', () => {
     const result = verify(bundle()); expect(result.status, result.stderr).toBe(0); expect(result.stdout).toContain(`对照提交：${sha}`);
   }, 15_000);
   const required = [
-    ['channels/embedded-yzj.js', 'getTurnOrigin'],
-    ['channels/embedded-yzj.js', 'SenderAllowlistGuard'],
-    ['ai/runtime/runtime-facade.js', 'runWithTurnOrigin'],
-    ['commands/yzj.js', 'allowedSenders'],
     ['ai/permissions/workspace.js', 'realpathSync'],
   ];
   for (const [file, text] of required) it(`rejects missing upstream critical string ${text}`, () => {
     const result = verify(bundle({ [file]: buildFiles[file].replace(text, 'removed') }));
     expect(result.status).toBe(1); expect(result.stderr).toContain(`缺少「${text}」`);
   }, 15_000);
-  for (const file of ['commands/project-rule-adoption.js', 'channels/turn-origin.js', 'channels/sender-allowlist.js']) it(`rejects missing upstream critical file ${file}`, () => {
+  for (const file of ['commands/project-rule-adoption.js']) it(`rejects missing upstream critical file ${file}`, () => {
     const result = verify(bundle({ [file]: null })); expect(result.status).toBe(1); expect(result.stderr).toContain(`缺少关键文件 dist/${file}`);
   }, 15_000);
   it('rejects forbidden automatic approval text', () => {

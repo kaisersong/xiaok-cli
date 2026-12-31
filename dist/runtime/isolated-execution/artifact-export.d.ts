@@ -6,7 +6,7 @@ export declare function executeArtifactPrepareCommand(command: object, context: 
  * cannot attest which container path produced these bytes. No archive is extracted to disk.
  */
 export declare function extractSingleArtifact(input: Buffer, relativePath: string): Buffer;
-import type { Database } from 'better-sqlite3';
+import type { Database } from '../../utils/builtin-sqlite.js';
 import { type createVerificationBlobBudget, type BlobReservationProposal } from '../verification/blob-budget.js';
 import type { QuiescenceAuthority, PhysicalQuiescenceReceipt, QuiescenceExpectation } from './physical-quiescence.js';
 type Source = 'user' | 'agent' | 'scheduler';

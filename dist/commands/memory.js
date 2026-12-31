@@ -1,7 +1,5 @@
 import { createMemoryStoreAsync } from '../ai/memory/store.js';
-import { createLLMFromAdapter } from '../ai/memory/layered-store.js';
-import { createAdapterFromBinding } from '../ai/models.js';
-import { resolveRuntimeModelBinding } from '../ai/providers/control-plane.js';
+import { resolveMemoryCompactionLLM } from '../ai/memory/compaction-model.js';
 import { loadConfig } from '../utils/config.js';
 export function registerMemoryCommands(program) {
     const mem = program
@@ -15,7 +13,7 @@ export function registerMemoryCommands(program) {
         const store = await createMemoryStoreAsync(config.memory);
         if (!store.getStats) {
             console.log('当前记忆后端不支持 stats');
-            store.close?.();
+            await store.close?.();
             return;
         }
         const stats = store.getStats();
@@ -25,7 +23,7 @@ export function registerMemoryCommands(program) {
         console.log(`  L2 场景模式:   ${stats.l2}`);
         console.log(`  L3 人格特征:   ${stats.l3}`);
         console.log(`  数据库大小:    ${(stats.dbSizeBytes / 1024).toFixed(1)} KB`);
-        store.close?.();
+        await store.close?.();
     });
     mem
         .command('list')
@@ -47,7 +45,7 @@ export function registerMemoryCommands(program) {
             }
             console.log(`\n共 ${items.length} 条`);
         }
-        store.close?.();
+        await store.close?.();
     });
     mem
         .command('search')
@@ -76,7 +74,7 @@ export function registerMemoryCommands(program) {
             }
             console.log(`\n共 ${results.length} 条结果`);
         }
-        store.close?.();
+        await store.close?.();
     });
     mem
         .command('compact')
@@ -84,32 +82,38 @@ export function registerMemoryCommands(program) {
         .action(async () => {
         const config = await loadConfig();
         const store = await createMemoryStoreAsync(config.memory);
+        let first;
         try {
             if (!store.compact) {
                 console.log('当前记忆后端不支持 compaction');
-                return;
             }
-            try {
-                const requested = config.memory?.modelId;
-                const modelId = requested && config.models[requested] ? requested : undefined;
-                const adapter = createAdapterFromBinding(resolveRuntimeModelBinding(config, modelId));
-                store.setLLMFn?.(createLLMFromAdapter(adapter));
-            }
-            catch (e) {
-                console.error('无法初始化模型 adapter:', String(e));
-                return;
-            }
-            console.log('正在压缩记忆...');
-            await store.compact({ requestSource: 'user', force: true });
-            console.log('压缩完成。');
-            if (store.getStats) {
-                const stats = store.getStats();
-                console.log(`  L0: ${stats.l0} | L1: ${stats.l1} | L2: ${stats.l2} | L3: ${stats.l3}`);
+            else {
+                const llm = resolveMemoryCompactionLLM(config);
+                if (!llm)
+                    throw new Error('invalid_compaction_model');
+                store.setLLMFn?.(llm);
+                console.log('正在压缩记忆...');
+                await store.compact({ requestSource: 'user', force: true });
+                console.log('压缩完成。');
+                if (store.getStats) {
+                    const stats = store.getStats();
+                    console.log(`  L0: ${stats.l0} | L1: ${stats.l1} | L2: ${stats.l2} | L3: ${stats.l3}`);
+                }
             }
         }
-        finally {
-            store.close?.();
+        catch (raw) {
+            first = { raw };
         }
+        try {
+            await store.close?.();
+        }
+        catch (raw) {
+            if (first)
+                throw new AggregateError([first.raw, raw], 'memory_compaction_and_close', { cause: first.raw });
+            throw raw;
+        }
+        if (first)
+            throw first.raw;
     });
     mem
         .command('clear')
@@ -132,11 +136,11 @@ export function registerMemoryCommands(program) {
         const store = await createMemoryStoreAsync(config.memory);
         if (!store.clearAll) {
             console.log('当前记忆后端不支持 clear');
-            store.close?.();
+            await store.close?.();
             return;
         }
         store.clearAll();
         console.log('所有记忆已清除。');
-        store.close?.();
+        await store.close?.();
     });
 }

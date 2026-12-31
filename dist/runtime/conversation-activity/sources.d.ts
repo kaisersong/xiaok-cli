@@ -30,6 +30,8 @@ export declare class ConversationActivitySources {
     private readonly controllers;
     private readonly projectReads;
     private readonly projectPending;
+    private readonly projectDemands;
+    private readonly projectRounds;
     private readonly groupReads;
     private readonly groupPending;
     private readonly taskRetries;
@@ -37,11 +39,16 @@ export declare class ConversationActivitySources {
     private projectConnected;
     private projectFallback;
     private disposed;
+    private closing?;
+    private readonly drainWork;
+    /** Reserve ownership before any synchronous producer prefix can reenter close. */
+    private own;
     constructor(options: {
         store: ConversationActivityStore;
         service: ConversationActivityApi;
+        fixedProjectSource?: boolean;
         taskHost(taskId: string): TaskRuntimeHost;
-        readProject(projectId: string, after: number, signal: AbortSignal): Promise<ProjectActivityPage>;
+        readProject?(projectId: string, after: number, signal: AbortSignal, sourceDataEpoch: string): Promise<ProjectActivityPage>;
         readGroup?(groupId: string, after: number): Array<{
             eventId: string;
             seq: number;
@@ -55,16 +62,34 @@ export declare class ConversationActivitySources {
         onError?(error: unknown): void;
     });
     startWatch(watchId: string): Promise<void>;
+    private startWatchNow;
     private readTask;
     private taskEvent;
     refreshProject(projectId: string, sourceChanged?: boolean): Promise<void>;
+    /** Negative admission only: the receipt proves actual synchronous demand
+     * rotation, never HTTP success. Its tail remains owned by this Source. */
+    admitProjectHint(projectId: string): Readonly<{
+        demandId: string;
+        settled: Promise<void>;
+    }>;
+    private refreshProjectNow;
+    private newProjectDemand;
+    private reserveProjectRound;
+    /** Foreground waits at most one admitted round, never the quiescence of an
+     * unbounded hint stream. Background dirty reads expose unknown immediately. */
+    ensureProjectRound(projectId: string): Promise<void>;
+    private drainFixedProject;
     private projectWatches;
     projectConnectionChanged(status: 'connected' | 'disconnected' | 'reconnecting'): Promise<void>;
+    private projectConnectionChangedNow;
     private scheduleProjectFallback;
     private drainProject;
     stopWatch(watchId: string): void;
     private scheduleTaskRetry;
     refreshGroup(groupId: string, sourceChanged?: boolean): Promise<void>;
+    private refreshGroupNow;
     private drainGroup;
+    /** Seals scheduling synchronously and waits actual owned work; never fabricates a drain ACK. */
+    close(): Promise<void>;
     dispose(): void;
 }
