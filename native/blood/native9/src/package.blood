@@ -1,0 +1,16 @@
+Package {
+    name: "fastcli"
+    entry: "fastcli.agent.main"
+    ffi: Ffi {
+        symbols: [
+            "xk_net_start", "xk_net_read", "xk_net_chunk", "xk_net_status",
+            "xk_net_sse", "xk_net_framed9", "xk_net_end", "xk_net_close",
+            "xk_columns", "xk_setup", "xk_restore", "xk_key", "xk_busy", "xk_signal", "xk_private_read",
+            "xk_prompt_ready", "xk_policy_read",
+            "xk_session_root", "xk_session_lock", "xk_session_read", "xk_session_write",
+            "xk_session_scan", "xk_session_close", "xk_session_error",
+            "xk_tool_read", "xk_tool_walk", "xk_tool_commit", "xk_tool_bash", "xk_tool_match"
+        ]
+        common: Link { c_sources: ["net.c", "platform.c", "sessions.c", "tools.c"], libs: ["curl"] }
+    }
+}

@@ -1,0 +1,86 @@
+namespace fastcli
+
+// A legacy transcript is display-only. It never participates in message replay,
+// input recall, tool policy, the agent context or resuming a pending action.
+@derive(std.Json)
+priv struct Archive7 {
+    role: str
+    text: str
+}
+
+priv fn visible7(body: std.json.DocNode) -> Option<str> {
+    if body.as_str() is .Some(t) {
+        if t.contains("<system-reminder") || t.contains("</system-reminder") { return .Some("") }
+        return .Some(t)
+    }
+    if !body.is_array() || body.len()>512 { return .None }
+    let it = body.elems()
+    let parts:Vec<str> = []
+    loop {
+        let .Some(block) = it.next(body) else { break }
+        if field(block,"type")!="text" { continue }
+        let text = field(block,"text")
+        if text.contains("<system-reminder") || text.contains("</system-reminder") { continue }
+        if !text.trim().is_empty() { parts.push(text.clone()) }
+    }
+    .Some(std.text.join(parts,"\n"))
+}
+
+priv fn archive7(source:str) -> Option<Vec<Archive7>> needs {HostIO,std.sys.FsSys} {
+    let cwd = std.sys.cwd() ?? return .None
+    if !safe_text(source,false) || !source.ends_with(".json") || source.len()>4095 { return .None }
+    let path = if absolute10(source) { source.clone() } else { std.path.join(cwd,source) }
+    let bytes = std.bytes.Bytes.zeroed(4_194_304)
+    let view = bytes.slice_mut(0,4_194_304)
+    let n = HostIO.policy_read(path,mut view)
+    if n<=0 { return .None }
+    bytes.truncate(n.to_u64())
+    let text = bytes.to_str() ?? return .None
+    let doc = strict(text) ?? return .None
+    let root = doc.root()
+    let id = field(root,"sessionId")
+    if tool_number(root,"schemaVersion",0)!=1 || field(root,"cwd")!=cwd ||
+        !id.starts_with("sess_") || !session_id_ok(id[5..id.len()]) { return .None }
+    let entries = root.get("messages") ?? return .None
+    if !entries.is_array() || entries.len()>4096 { return .None }
+    let items:Vec<Archive7> = []
+    let it = entries.elems()
+    let size:u64 = 0
+    loop {
+        let .Some(row) = it.next(entries) else { break }
+        let role = field(row,"role")
+        if role!="user" && role!="assistant" { continue }
+        let body = row.get("content") ?? return .None
+        let visible = visible7(body) ?? return .None
+        if visible.trim().is_empty() { continue }
+        size += visible.len()
+        if size>1_048_576 || items.len()>=1024 || !safe_text(visible,true) { return .None }
+        items.push(Archive7 {role:role.clone(),text:visible})
+    }
+    if items.is_empty() { return .None }
+    .Some(items)
+}
+
+priv fn import7(mut session:Session,path:str) -> u8
+    needs {SessionIO,HostIO,std.sys.FsSys,std.sys.Stdio} fails {std.sys.IoError} {
+    let .Some(items) = archive7(path) else {
+        std.sys.Stdio.eprintln("无法导入。请选择当前工作目录对应的 2.0.0 会话 JSON，文件必须归本人所有且包含可见对话。")
+        return 2
+    }
+    if !(session.requestSource is .User) || session.messages!="[]" || !session.archive.is_empty() ||
+        !session.forkedFrom.is_empty() { return 2 }
+    session.archive = items
+    if !session_save(session,"[]") { return session_problem() }
+    std.sys.Stdio.write_out("{\"sessionId\":\"${session.id}\",\"importedMessages\":${session.archive.len()},\"displayOnly\":true}\n")?
+    0
+}
+
+priv fn display_archive7(items:Vec<Archive7>) needs {std.sys.Stdio} fails {std.sys.IoError} {
+    std.sys.Stdio.write_out("── 只读历史 · 不会发送给模型 ──\n")?
+    for row in items {
+        let label = if row.role=="assistant" {"小 K"} else {"用户"}
+        let plain = row.text.replace("\n","\n│ ")
+        std.sys.Stdio.write_out("│ $label  $plain\n")?
+    }
+    std.sys.Stdio.write_out("── 只读历史结束 ──\n")?
+}

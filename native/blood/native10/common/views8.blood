@@ -1,0 +1,185 @@
+namespace fastcli
+
+// The main prompt stays compact. This query is local and never reveals tools
+// to the model or probes optional servers.
+priv fn tools_view8(full:bool,all:bool,plan:bool) -> str
+    needs {State6,std.sys.Env,std.sys.FsSys} {
+    let plugins=if all || full || plan { Registry7 {} } else { registry7() ?? Registry7 {} }
+    describe_tools10(full,all,plan,plugins)
+}
+
+priv fn describe_tools10(full:bool,all:bool,plan:bool,plugins:Registry7) -> str {
+    if all { return "内置工具目录（含按需加载与兼容名称）\n${catalog_names6()}\n" }
+    let names=tool_names6(if full { all_tools10() } else if plan { select6(READ9,true) }
+        else { compact_tools9(plugins) })
+    let kind=if full { "完整" } else if plan { "只读规划" } else { "精简" }
+    let list=std.text.join(names,"  ")
+    "$kind · 内置初始工具 ${names.len()}\n$list\n/tools all 内置目录   /plugins 已登记的插件\n"
+}
+
+// An ID selected from the menu must still denote the same provider, endpoint
+// and credential. Do not silently follow a replacement config or save a choice.
+priv fn model_current8(o:Options,mut t:Target,token:[u8],id:str,name:str) -> bool
+    needs { HostIO,std.sys.Env } {
+    if t.choices.is_empty() { return true }
+    let choice=o.clone()
+    choice.model=id.clone()
+    let fresh=std.bytes.Bytes.new()
+    defer fresh.truncate_zeroize(0)
+    let checked=default_target(choice) ?? return false
+    if checked.protocol9!=t.protocol9 || checked.ref9!=t.ref9 { return false }
+    if checked.profile9!=t.profile9 || !current_profile9(t) { return false }
+    if !token.is_empty() && !unlock9(mut checked,false,mut fresh) { return false }
+    if checked.url!=t.url || checked.provider!=t.provider || checked.model!=name || token.len()!=fresh.len() {
+        return false
+    }
+    for i in 0..token.len() {
+        if token[i]!=fresh.byte(i) { return false }
+    }
+    t.limit9=checked.limit9
+    t.effort9=checked.effort9.clone()
+    true
+}
+
+priv fn list_models8(t:Target,direct:bool) -> Option<str>
+    needs { HostIO,std.sys.Stdio } fails { std.sys.IoError } {
+    let count=t.choices.len()
+    std.sys.Stdio.write_out("当前模型 ${t.model} · /model ID 切换\n")?
+    if count<2 || !direct {
+        for m in t.choices { std.sys.Stdio.write_out("  ${m.id} · ${m.name}\n")? }
+        return .None
+    }
+    if HostIO.prompt_ready()!=1 { return .None }
+    let index:u64=0
+    for i in 0..count {
+        if t.choices[i].name==t.model { index=i; break }
+    }
+    loop {
+        let start=index/8*8
+        let end=if count>start+8 {start+8} else {count}
+        let panel="同一服务商 · 切换后开始新会话，仅本窗口有效\n"
+        for i in start..end {
+            let item=t.choices[i]
+            let mark=if index==i { "›" } else { " " }
+            panel.push("$mark ${item.id} · ${item.name}\n")
+        }
+        panel.push("${index+1}/$count  ↑↓ 选择  Enter 确认  Esc 取消\n")
+        std.sys.Stdio.write_out(panel)?
+        let k=HostIO.key(-1)
+        if k==13 {
+            if t.choices[index].name==t.model { return .None }
+            return .Some(t.choices[index].id.clone())
+        }
+        if k!=27 { return .None }
+        let clear=false
+        let action=edit_escape(mut clear)
+        if action==306 { let _=edit_paste(); return .None }
+        if action==301 { index=(index+count-1)%count }
+        else if action==302 { index=(index+1)%count }
+        else { return .None }
+        std.sys.Stdio.write_out("\x1b[${end-start+2}A\x1b[J")?
+    }
+}
+
+// Reconstruct only human-facing content and tool labels from the current
+// session. Never render hidden reasoning, raw tool arguments or tool results.
+priv fn visible_entry8(m:std.json.DocNode) -> str {
+    let role=field(m,"role")
+    let body=field(m,"content")
+    if role=="tool" {
+        if body==UNCERTAIN { return "  工具结果待核对" }
+        if body==NOT_RUN { return "  工具未执行" }
+        if body.starts_with("Denied") { return "  工具已拒绝" }
+        if body.starts_with("Tool error:") { return "  工具失败" }
+        return "  工具已返回"
+    }
+    if role!="user" && role!="assistant" { return "" }
+    if !safe_text(body,true) { return "（略过不安全的终端文字）" }
+    let prefix=if role=="user" { "你" } else { "小 K" }
+    let limit:u64=32768
+    let trimmed=if body.len()>limit { body[0..body.floor_char_boundary(limit)].clone() } else { body.clone() }
+    let suffix=if body.len()>limit { "…（节选）" } else { "" }
+    let value="$prefix · $trimmed$suffix"
+    if role=="assistant" && m.get("tool_calls") is .Some(calls) {
+        let it=calls.elems()
+        loop {
+            let .Some(c)=it.next(calls) else { break }
+            let .Some(f)=c.get("function") else { continue }
+            let name=field(f,"name")
+            if safe_text(name,false) && name.len()<=128 { value.push("  [$name]") }
+        }
+    }
+    value.replace("\t","    ")
+}
+
+priv fn page_lines8(s:Session,width:u64) -> Vec<str> {
+    let doc=strict(s.messages) ?? return []
+    let msgs=doc.root()
+    let pos=msgs.len()
+    let entries:Vec<str>=[]
+    let size:u64=0
+    while pos>0 && entries.len()<200 && size<262144 {
+        pos-=1
+        let m=msgs.at(pos) ?? break
+        let value=visible_entry8(m)
+        size+=value.len()
+        entries.push(value)
+    }
+    let lines:Vec<str>=[]
+    if pos>0 { lines.push("（较早记录已省略）") }
+    while !entries.is_empty() {
+        let entry=entries.pop() ?? break
+        for segment in entry.split("\n") {
+            let left:u64=0
+            let at:u64=0
+            let used:u64=0
+            while at<segment.len() {
+                let next=std.text.next_grapheme(segment,at)
+                let cells=cells8(segment,at,next)
+                if at>left && used+cells>width {
+                    lines.push(segment[left..at].clone())
+                    left=at
+                    used=0
+                }
+                used+=cells
+                at=next
+            }
+            lines.push(segment[left..at].clone())
+        }
+    }
+    lines
+}
+
+priv fn transcript8(s:Session) needs { HostIO,std.sys.Stdio } fails { std.sys.IoError } {
+    if HostIO.screen(1)!=1 { return }
+    defer HostIO.screen(-1)
+    let columns=HostIO.columns()
+    let width:u64=if columns>2 { columns.to_u64()-1 } else { 1 }
+    let rows=HostIO.screen(0)
+    let height:u64=if rows>=5 && rows<=150 { rows.to_u64()-3 } else { 18 }
+    let lines=page_lines8(s,width)
+    if lines.is_empty() { lines.push("当前还没有对话。") }
+    let count=lines.len()
+    let last=if count>height { count-height } else { 0 }
+    let start=last
+    loop {
+        let end=if start+height>count { count } else { start+height }
+        let out="\x1b[2J\x1b[H会话记录 · ${start+1}–$end / $count\n"
+        for i in start..end { out.push("${lines[i]}\n") }
+        out.push("↑↓ 滚动  PgUp/PgDn 翻页  q 返回")
+        std.sys.Stdio.write_out(out)?
+        let k=HostIO.key(-1)
+        if k==27 {
+            let clear=false
+            k=edit_escape(mut clear)
+            if k==306 { let _=edit_paste(); continue }
+        }
+        if k<0 || k==27 || k==15 || k==113 || k==4 || k==13 { break }
+        if k==301 || k==107 { if start>0 { start-=1 } }
+        else if k==302 || k==106 { if start<last { start+=1 } }
+        else if k==311 || k==98 { start=if start>height { start-height } else { 0 } }
+        else if k==312 || k==32 { start=if start+height<last { start+height } else { last } }
+        else if k==1 || k==103 { start=0 }
+        else if k==5 || k==71 { start=last }
+    }
+}

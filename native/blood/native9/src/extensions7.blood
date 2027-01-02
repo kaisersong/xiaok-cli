@@ -1,0 +1,120 @@
+namespace fastcli
+
+// The caller can select registered names only. No schemas from a transcript or
+// model response are allowed to enter a later request.
+priv fn merge_specs7(base:str,extra:Vec<str>) -> str {
+    if extra.is_empty() { return base.clone() }
+    let tail = std.text.join(extra,",")
+    if base=="[]" { return "[$tail]" }
+    "${base[0..base.len()-1]},$tail]"
+}
+
+priv fn registered_tools7(db:Registry7,terms:Vec<str>,exact:bool) -> Vec<str> {
+    let result:Vec<str> = []
+    let size:u64 = 0
+    for p in db.plugins {
+        if !p.enabled { continue }
+        for s in p.services {
+            if s.kind!="mcp" || s.tools=="[]" { continue }
+            let doc=strict(s.tools) ?? return []
+            let array=doc.root()
+            let it=array.elems()
+            loop {
+                let .Some(item)=it.next(array) else { break }
+                let f=item.get("function") ?? return []
+                let name=std.text.ascii_lower_str(field(f,"name"))
+                let desc=std.text.ascii_lower_str(field(f,"description"))
+                let take=for value in terms {
+                    let term=std.text.ascii_lower_str(value.trim())
+                    if name==term || !exact && term.len()>=2 &&
+                        (name.contains(term) || term==p.name || desc.contains(term) || term=="插件" || term=="plugin") {
+                        break true
+                    }
+                } else { false }
+                if take {
+                    let spec=item.encode()
+                    size+=spec.len()+1
+                    if size>58000 || result.len()>=72 { return result }
+                    result.push(spec)
+                }
+            }
+        }
+    }
+    result
+}
+
+priv fn search7(q:str,db:Registry7) -> str {
+    let base=discover6(q)
+    if q.len()>1024 || db.plugins.is_empty() { return base }
+    let lower=std.text.ascii_lower_str(q.trim())
+    let exact=lower.starts_with("select:")
+    let query=if exact { lower[7..lower.len()].trim().clone() } else {lower.clone()}
+    let terms=query.replace("，",",").replace(" ",",").split(",")
+    let extras=registered_tools7(db,terms,exact)
+    if base.len()+std.text.join(extras,",").len()>65000 { return base }
+    merge_specs7(base,extras)
+}
+
+priv fn reveal7(now:str,found:str,db:Registry7) -> str {
+    if db.plugins.is_empty() { return reveal6(now,found) }
+    let names=tool_names6(now)
+    for name in tool_names6(found) {
+        if !names.contains(name) { names.push(name.clone()) }
+    }
+    let base=select6(std.text.join(names,","),true)
+    merge_specs7(base,registered_tools7(db,names,true))
+}
+
+priv fn skill7(db:Registry7,name:str) -> Option<str> needs {Links7,HostIO,Resource6} {
+    if !res6_simple(name) { return .None }
+    for p in db.plugins {
+        if !p.enabled { continue }
+        for d in p.documents {
+            if d.kind!="skills" || d.name!=name { continue }
+            if !current_plugin7(p) { return .None }
+            let body=std.json.encode(d.body)
+            let desc=std.json.encode(d.description)
+            return .Some("{\"type\":\"skill\",\"name\":\"$name\",\"description\":$desc,\"source\":\"plugin:${p.name}\",\"content\":$body,\"referencesManifest\":${asset_list7(d,"references")},\"assetsManifest\":${asset_list7(d,"assets")},\"scriptsManifest\":${asset_list7(d,"scripts")}}")
+        }
+    }
+    res6_loaded(name)
+}
+
+priv fn skills7(db:Registry7,n:std.json.DocNode) -> ToolResult needs {Links7,HostIO,Resource6} {
+    if n.get("names").is_some() {
+        let items:Vec<str>=[]
+        let names=strings7(n,"names",16) ?? return ToolResult {}
+        for name in names {
+            let text=skill7(db,name) ?? return res6_error("未找到可读取的技能。")
+            items.push(text)
+        }
+        return res6_ok("[${std.text.join(items,",")}]")
+    }
+    res6_ok(skill7(db,field(n,"name")) ?? return res6_error("未找到可读取的技能。"))
+}
+
+priv fn extension_dispatch7(c:Call,mut grant:ToolGrant,db:Registry7) -> ToolResult
+    needs {Links7,HostIO,Resource6,State6,Shell6,ProjectTools,std.sys.Env,std.sys.FsSys} {
+    let proof=grant.approved.clone()
+    grant.approved=.None
+    let original=proof ?? return ToolResult {}
+    if grant.requestSource!="agent" || original.id!=c.id || original.name!=c.name ||
+        original.arguments!=c.arguments || !policy6(c) { return ToolResult {} }
+    if c.name.starts_with("mcp__") {
+        return extension_call7(c,db,grant.requestSource,grant.interactive && grant.manual && !grant.auto)
+    }
+    if !valid6(c) { return ToolResult {} }
+    let args=strict(c.arguments) ?? return ToolResult {}
+    let n=args.root()
+    if c.name=="tool_search" {
+        let query=field(n,"query").trim()
+        if query.is_empty() { return ToolResult {} }
+        return tool_output(search7(query,db),65536)
+    }
+    let current=registry7() ?? return ToolResult {}
+    if std.json.encode(current)!=std.json.encode(db) { return res6_error("插件目录已变更，请重新查询。") }
+    if c.name=="skill" { return skills7(db,n) }
+    if c.name=="skillFetchAssets" { return assets7(db,n) }
+    if c.name=="lsp" { return language_tool7(db,n) }
+    ToolResult {}
+}

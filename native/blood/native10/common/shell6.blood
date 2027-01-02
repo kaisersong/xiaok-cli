@@ -1,0 +1,177 @@
+namespace fastcli
+
+extern service Shell6 {
+    fn shell(command: [u8], path: [u8], ms: u64, authorized: i32, ticket: [u8], mut buf: [u8], mut meta: [u8]) -> i32 = "xk_shell6"
+    fn measure(command:[u8], path:[u8], mut data:[u8]) -> i32 = "xk_measure8"
+    fn build(profile:i32, command:[u8], path:[u8], mut data:[u8]) -> i32 = "xk_measure9"
+    fn approval(op: i32, identity: [u8], invocation: [u8]) -> i32 = "xk_approval6"
+    fn rule(pattern: [u8], target: [u8]) -> i32 = "xk_rule6"
+}
+
+priv fn shell6_literal(c: Call) -> bool {
+    if c.name != "bash" { return false }
+    let doc = strict(c.arguments) ?? return false
+    let n = doc.root()
+    if tool_value(n,"workdir",".") != "." { return false }
+    let cmd = field(n,"command")
+    if cmd == "pwd" { return true }
+    if !cmd.starts_with("echo ") && !cmd.starts_with("printf ") { return false }
+    for i in 0..cmd.len() {
+        let b = cmd.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != 32 && b != 45 && b != 46 && b != 95 { return false }
+    }
+    true
+}
+
+priv fn shell6_valid(c: Call) -> bool {
+    if c.name != "bash" || c.id.trim().is_empty() || c.id.len() > 256 || !safe_text(c.id,false) ||
+        c.arguments.len() > 32768 { return false }
+    let doc = strict(c.arguments) ?? return false
+    let n = doc.root()
+    if !only(n,["command","workdir","timeout_ms","max_chars","max_output_tokens"]) { return false }
+    if n.get("max_output_tokens").is_some() {
+        if n.get("max_chars").is_some() || build_profile9(field(n,"command"))<10 { return false }
+        let size=tool_number(n,"max_output_tokens",0)
+        if size<1024 || size>1048576 { return false }
+    }
+    let cmd = field(n,"command")
+    let path = tool_value(n,"workdir",".")
+    if cmd.trim().is_empty() || cmd.len() > 8192 || !safe_text(cmd,true) ||
+        path.trim().is_empty() || path.len() > 1023 || !safe_text(path,false) { return false }
+    for part in path.split("/") {
+        if part.starts_with(".") && part != "." { return false }
+    }
+    let ms = tool_number(n,"timeout_ms",30000)
+    let cap = tool_number(n,"max_chars",12000)
+    if ms < 1 || ms > 2147483647 || cap < 1024 || cap > 1048576 { return false }
+    let lower = std.text.ascii_lower_str(cmd)
+    for forbidden in ["sudo","screencapture","cliclick","cua-driver","cuadriver","com.trycua.driver",
+        "osascript","mkfs","dd if=",":(){","rm -rf /","rm -rf ~","chmod -r 777 /","/dev/sd",
+        "killall","pkill","launchctl","system_profiler","/dev/tty","/dev/fd/","security find-"] {
+        if lower.contains(forbidden) { return false }
+    }
+    if lower.contains("|") && (lower.contains("curl") || lower.contains("wget") ||
+        lower.contains("base64") || lower.contains("| sh") || lower.contains("|sh") ||
+        lower.contains("| bash") || lower.contains("|bash")) { return false }
+    true
+}
+
+priv fn is_test8(c:Call) -> bool {
+    if c.name!="bash" { return false }
+    let doc=strict(c.arguments) ?? return false
+    candidate9(field(doc.root(),"command"))
+}
+
+priv fn test_identity8(c:Call, mut preparation:str) -> str needs { ProjectTools, Shell6, std.sys.FsSys } {
+    if !is_test8(c) || !shell6_valid(c) { return "" }
+    let doc=strict(c.arguments) ?? return ""
+    let n=doc.root()
+    let cmd=field(n,"command")
+    let path=tool_value(n,"workdir",".")
+    let profile=build_profile9(cmd)
+    if profile>=10 {
+        let b=std.bytes.Bytes.zeroed(1600)
+        let dest=b.slice_mut(0,1600)
+        let status=Shell6.build(profile,cmd,path,mut dest)
+        if status!=1 {
+            if status==0 { preparation=terminated(b) }
+            return ""
+        }
+        let t=terminated(b)
+        if !t.starts_with("build9 ") || !safe_text(t,false) { return "" }
+        return t
+    }
+    let cwd=std.sys.cwd() ?? return ""
+    if (path!="." && path!=cwd) || !cmd.starts_with("python3 ") || !cmd.ends_with(".py") { return "" }
+    let file=tool_file(cmd[8..cmd.len()].clone()) ?? return ""
+    if !file.exists { return "" }
+    let buf=std.bytes.Bytes.zeroed(1600)
+    let dst=buf.slice_mut(0,1600)
+    if Shell6.measure(cmd,path,mut dst)!=1 {
+        if std.os.windows() { preparation=terminated(buf) }
+        return ""
+    }
+    let text=terminated(buf)
+    if !safe_text(text,false) { return "" }
+    text
+}
+
+priv fn matching_ticket8(c:Call, ticket:str) -> bool {
+    if is_test8(c) { return !ticket.is_empty() }
+    ticket.is_empty()
+}
+
+priv fn exact8(c:Call,source:str,revision:str) -> str {
+    if revision.is_empty() { return std.json.encode(c) }
+    let item:Vec<str>=["user-test",source.clone(),revision.clone(),std.json.encode(c)]
+    std.json.encode(item)
+}
+
+priv fn shell6_run(c: Call, mut grant: ToolGrant) -> ToolResult needs { Shell6 } {
+    let value = grant.approved.clone()
+    grant.approved = .None
+    let ticket=grant.revision.clone()
+    let armed = Shell6.approval(6, c.name, exact8(c,grant.requestSource,ticket))
+    if armed != 1 || grant.requestSource != "agent" || !shell6_valid(c) { return ToolResult {} }
+    let .Some(allow) = value else { return ToolResult {} }
+    if allow.name != c.name || allow.arguments != c.arguments || allow.id != c.id { return ToolResult {} }
+    let manual = grant.interactive && grant.manual && !grant.auto
+    if !manual && !(grant.auto && shell6_literal(c)) { return ToolResult {} }
+    if is_test8(c) && (!manual || ticket.is_empty()) { return ToolResult {} }
+    execute_shell8(c,grant.requestSource,ticket)
+}
+
+// The target tokenizer is unknown. Bound the compatibility option by
+// UTF-8 bytes and by the ordinary 12k default, regardless of a higher request.
+priv fn output9(text:str,n:std.json.DocNode,cap:u64) -> str {
+    if !n.get("max_output_tokens").is_some() { return clipped(text,cap) }
+    let asked=tool_number(n,"max_output_tokens",0)
+    let end=if asked<cap {asked} else {cap}
+    if text.len()<=end { return text.clone() }
+    text[0..text.floor_char_boundary(end)].clone()
+}
+
+priv fn execute_shell8(c:Call, requestSource:str, ticket:str) -> ToolResult needs { Shell6 } {
+    if requestSource!="user" && requestSource!="agent" { return ToolResult {} }
+    if !shell6_valid(c) || !matching_ticket8(c,ticket) { return ToolResult {} }
+    let doc = strict(c.arguments) ?? return ToolResult {}
+    let n = doc.root()
+    let ms = tool_number(n,"timeout_ms",30000)
+    let cap = tool_number(n,"max_chars",12000)
+    let data = std.bytes.Bytes.zeroed(1048576)
+    let meta = std.bytes.Bytes.zeroed(64)
+    let dst = data.slice_mut(0,1048576)
+    let info = meta.slice_mut(0,64)
+    let scope:i32=if ticket.is_empty() { 1 } else if ticket.starts_with("build9 ") {
+        build_profile9(field(n,"command"))
+    } else { 2 }
+    if scope==0 { return ToolResult {} }
+    let status = Shell6.shell(field(n,"command"),tool_value(n,"workdir","."),ms,scope,ticket,mut dst,mut info)
+    if status == -9 { return ToolResult { text:"未确认删除 Windows 临时 AppContainer。命令可能已执行，请核实状态，勿自动重试。" } }
+    if status == -10 { return ToolResult { text:"无法创建受限的 Windows 应用容器，已停止。请核对系统支持和本机权限。" } }
+    if status == -8 { return ToolResult { text:"不支持此 Windows 命令或无法安全执行。浏览文件请用 read、ls、glob、grep。" } }
+    if status == -5 { return ToolResult { text:"项目或工具链已变化，已停止。请核对后重新批准。" } }
+    if status == -6 { return ToolResult { text:"测试临时目录清理失败，请检查本地磁盘。" } }
+    let fields = terminated(meta).split(":")
+    if fields.len() != 3 { return ToolResult { text: "无法启动受限 Shell，请检查工作目录和系统沙箱。" } }
+    let pid = std.num.parse_u64(fields[0]) ?? return ToolResult {}
+    let size = std.num.parse_u64(fields[1]) ?? return ToolResult {}
+    let id = pid.to_i32()
+    if status == -2 { return ToolResult { text: "命令超时（$ms 毫秒）。", child: id } }
+    if status == -3 { return ToolResult { text: "命令已取消。", child: id } }
+    if status == -7 { return ToolResult { text: "Git 检查不完整。请在本机终端核对仓库权限、属性文件和 Git 诊断。", child: id } }
+    if status == -4 { return ToolResult { text: "命令输出超过 1 MiB。", child: id } }
+    if size > data.len() || status < 0 { return ToolResult { child: id } }
+    data.truncate(size)
+    let text = data.to_str() ?? return ToolResult { text: "Shell 输出不是 UTF-8 文本。", child: id }
+    if !safe_text(text,true) { return ToolResult { text: "Shell 输出含终端控制字符。", child: id } }
+    if status==0 && scope==14 && field(n,"command").starts_with("python3 -m unittest") &&
+        text.contains("\nRan 0 tests in ") {
+        return ToolResult { text:output9("未发现测试。请核对发现目录和测试文件名。\n$text",n,cap),child:id }
+    }
+    if requestSource=="agent" && status==0 && git_call8(c) {
+        return ToolResult { ok:true, text:clipped("$GIT_SCOPE8\n$text",cap), child:id }
+    }
+    let output = if status == 0 { text.clone() } else { "Exit code: ${fields[2]}\n$text" }
+    ToolResult { ok: status == 0, text: output9(output,n,cap), child: id }
+}

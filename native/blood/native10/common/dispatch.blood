@@ -1,0 +1,395 @@
+namespace fastcli
+
+// Keep the local journal lossless. The 2.0.0 wire encodes empty tool turns as
+// null and serializes parsed arguments compactly before replay.
+priv fn wire_assistant7(m:std.json.DocNode) -> Option<str> {
+    let calls=m.get("tool_calls") ?? return .None
+    let it=calls.elems()
+    let list:Vec<str>=[]
+    loop {
+        let .Some(item)=it.next(calls) else { break }
+        let f=item.get("function") ?? return .None
+        let id=std.json.encode(field(item,"id"))
+        let name=std.json.encode(field(f,"name"))
+        let doc=strict(field(f,"arguments")) ?? return .None
+        let args=std.json.encode(doc.root().encode())
+        list.push("{\"id\":$id,\"type\":\"function\",\"function\":{\"name\":$name,\"arguments\":$args}}")
+    }
+    let text=field(m,"content")
+    let content=if text.is_empty() {"null"} else {std.json.encode(text)}
+    let thought=field(m,"reasoning_content")
+    let extra=if thought.is_empty() {""} else {",\"reasoning_content\":${std.json.encode(thought)}"}
+    .Some("{\"role\":\"assistant\",\"content\":$content,\"tool_calls\":[${std.text.join(list,",")}]$extra}")
+}
+
+priv fn wire_history6(messages: str) -> str {
+    let doc = strict(messages) ?? return messages.clone()
+    let all = doc.root()
+    let it = all.elems()
+    let out = "["
+    loop {
+        let .Some(m) = it.next(all) else { break }
+        if out.len() != 1 { out.push(",") }
+        if field(m,"role") == "user" {
+            let body = field(m,"content")
+            out.push(std.json.encode(Message { role: "user", content: "$REMINDER6$body" }))
+        } else if field(m,"role")=="assistant" && m.get("tool_calls").is_some() {
+            out.push(wire_assistant7(m) ?? m.encode())
+        } else { out.push(m.encode()) }
+    }
+    out.push("]")
+    out
+}
+
+priv fn registry6() -> str {
+    let head = CATALOG6[0..CATALOG6.len()-1]
+    let specs="$head,$RENDER6]"
+    if std.os.windows() { return windows_catalog10(specs) }
+    specs
+}
+
+priv fn tool_names6(raw: str) -> Vec<str> {
+    let doc = strict(raw) ?? return []
+    let names: Vec<str> = []
+    let rows = doc.root()
+    let it = rows.elems()
+    loop {
+        let .Some(t) = it.next(rows) else { break }
+        let f = t.get("function") ?? return []
+        names.push(field(f,"name").clone())
+    }
+    names
+}
+
+priv fn catalog_names6() -> str {
+    let names = tool_names6(registry6())
+    names.push("ls")
+    std.text.join(names,"  ")
+}
+
+// Rebuild from our own definitions. Model messages, tool output from other
+// tools and prior sessions never contribute schemas or authority.
+priv fn reveal6(current: str, found: str) -> str {
+    let names = tool_names6(current)
+    let changed = false
+    for name in tool_names6(found) {
+        if !names.contains(name) { names.push(name.clone()); changed = true }
+    }
+    if changed { select6(std.text.join(names,","),true) } else { current.clone() }
+}
+
+// Only trim top-level argument descriptions in our built-in specs. Keep
+// every bound and nested schema, including the option named "description".
+priv fn lean_spec10(t:std.json.DocNode, f:std.json.DocNode, name:str) -> str {
+    let hint = match name {
+        "ask_user" => "提问并等用户回答。选择题给 2 到 4 项，可设 multiSelect。",
+        "read" => "读项目 UTF-8 文本。严禁越界、链接、隐藏或敏感路径。通常只传 file_path，省略可选项。输出截断时分段读。起始行 offset 和行数 limit 均为正整数，最大 1048576。行号后一个竖线或 Tab 是分隔符。",
+        "edit" => "精确替换。选最短且唯一的连续 old_string，只去行号和一个分隔符，原样保留缩进、Tab 和空格。",
+        "write" => "新建或覆盖文本文件，父目录须已存在。",
+        "glob" => "按相对路径模式查找，如 **/*.ts。type 默认 file。列出直接子项用 ls。offset 从 0 开始，每页默认 50 项。",
+        "grep" => "递归搜内容。只需 pattern 和必要过滤条件。扩展名用 type=py 等，glob 匹配各层，./ 限本层。output_mode 用 lines、files 或 count。支持行首、行尾、词间 .* 和一组 (a|b)，展开最多 8 支、128 字节。context 最多 32 行。offset 从 0 开始，默认 50 项。",
+        "bash" => if std.os.windows() { "Windows 受限命令，一次一条，无管道、拼接或重定向。支持 pwd、echo、cat、wc、git status、git diff。已配置的 python3 -m unittest、go test ./...、bun test 等在禁网副本逐次审批。" }
+                  else { "一次一条，不拼接或重定向。浏览用 ls、glob、grep、read。构建测试逐次审批，禁网副本运行。支持 python3 -m unittest、make、go test ./...、go build ./...、cargo、bun 常用命令。" },
+        "tool_search" => "按关键词或 select:name1,name2 查找扩展工具，从下次请求起可用。",
+        _ => return t.encode()
+    }
+    let params=f.get("parameters") ?? return t.encode()
+    let props=params.get("properties") ?? return t.encode()
+    let iter=props.fields()
+    let shaped:Vec<str>=[]
+    loop {
+        let .Some(arg)=iter.next(props) else { break }
+        let values=arg.value.fields()
+        let fields:Vec<str>=[]
+        loop {
+            let .Some(part)=values.next(arg.value) else { break }
+            let value=part.value.encode()
+            if part.key_str()=="description" {
+                value=match arg.key_str() {
+                    "file_path" => std.json.encode("项目相对路径"),
+                    "workdir" => std.json.encode("默认在项目根，省略此项。只填已确认的子目录，别填根目录名。"),
+                    "timeout_ms" => std.json.encode("默认 30000"),
+                    "max_chars" => if name=="read" || name=="grep" || name=="glob" {
+                        std.json.encode("默认 12000，正整数，最大 65536")
+                    } else { std.json.encode("默认 12000") },
+                    "path" => std.json.encode("默认项目根"),
+                    _ => continue
+                }
+            }
+            fields.push("${std.json.encode(part.key_str())}:$value")
+        }
+        shaped.push("${std.json.encode(arg.key_str())}:{${std.text.join(fields,",")}}")
+    }
+    let compact=t.encode().replace(props.encode(),"{${std.text.join(shaped,",")}}")
+    compact.replace(std.json.encode(field(f,"description")),std.json.encode(hint))
+}
+
+priv fn select6(q: str, exact: bool) -> str {
+    let doc = strict(registry6()) ?? return "[]"
+    let rows = doc.root()
+    let it = rows.elems()
+    let out: Vec<str> = []
+    let query = std.text.ascii_lower_str(q.trim())
+    let names = query.split(",")
+    loop {
+        let .Some(t) = it.next(rows) else { break }
+        let f = t.get("function") ?? break
+        let name = std.text.ascii_lower_str(field(f,"name"))
+        let found = false
+        for term in names {
+            if name == term.trim() { found = true }
+        }
+        if !exact && (name.contains(query) || std.text.ascii_lower_str(field(f,"description")).contains(query)) { found = true }
+        if found { out.push(lean_spec10(t,f,name)) }
+    }
+    if names.contains("ls") {
+        out.push(tool_spec("ls","列出项目下的直接子项。","\"path\":{\"type\":\"string\"}",[]))
+    }
+    let body = std.text.join(out,",")
+    "[$body]"
+}
+
+// Keep select6 strict for the initial catalog, worker allowlists, and
+// rebuilding a turn. Only user-facing discovery accepts groups and phrases.
+priv fn discover6(raw: str) -> str {
+    if raw.len()>1024 { return "[]" }
+    let q = std.text.ascii_lower_str(raw.trim())
+    let explicit = q.starts_with("select:")
+    let query = if explicit { q[7..q.len()].trim().clone() } else { q.clone() }
+    if query.is_empty() { return "[]" }
+    let strict_match = select6(query,true)
+    if strict_match!="[]" { return strict_match }
+    // Distinguish timed model work from notifications, even when a query
+    // includes several suggested translations and generic words like "list".
+    if !explicit && (query.contains("定时任务") || query.contains("计划任务") ||
+        query.contains("cron") || query.contains("scheduled task") || query.contains("scheduler")) {
+        return select6("task_create,task_list,task_cancel",true)
+    }
+    let terms = query.replace("，",",").replace(" ",",").replace("\n",",").replace("\t",",").split(",")
+    let matches: Vec<str> = []
+    let doc = strict(registry6()) ?? return "[]"
+    let rows = doc.root()
+    let it = rows.elems()
+    loop {
+        let .Some(t) = it.next(rows) else { break }
+        let f = t.get("function") ?? break
+        let name = std.text.ascii_lower_str(field(f,"name"))
+        let desc = std.text.ascii_lower_str(field(f,"description"))
+        for raw_term in terms {
+            let term = raw_term.trim()
+            if term.len()<2 || term=="list" || term=="get" || term=="all" || term=="tool" ||
+                term=="tools" || term=="the" || term=="search" || term=="列表" { continue }
+            let group = name.starts_with("${term}_") || (term=="agent" && name.ends_with("_agent"))
+            if group || name==term || (!explicit && (name.contains(term) || desc.contains(term))) {
+                matches.push(name.clone())
+                break
+            }
+        }
+    }
+    if matches.is_empty() && !explicit { return select6(query,false) }
+    select6(std.text.join(matches,","),true)
+}
+
+priv fn schema6(spec: std.json.DocNode, v: std.json.DocNode, depth: u64, build:bool=false) -> bool {
+    if depth > 12 { return false }
+    let kind = field(spec,"type")
+    if kind == "string" {
+        let text = v.as_str() ?? return false
+        if !safe_text(text,true) { return false }
+        if spec.get("enum") is .Some(values) {
+            let items = values.elems()
+            loop {
+                let .Some(el) = items.next(values) else { return false }
+                if el.as_str() == .Some(text.clone()) { return true }
+            }
+        }
+        return true
+    }
+    if kind == "boolean" { return v.as_bool().is_some() }
+    if kind == "number" || kind == "integer" { return v.as_u64().is_some() }
+    if kind == "array" {
+        if !v.is_array() || v.len() > 512 { return false }
+        let el = spec.get("items") ?? return true
+        let iter = v.elems()
+        loop {
+            let .Some(part) = iter.next(v) else { break }
+            if !schema6(el,part,depth+1) { return false }
+        }
+        return true
+    }
+    if kind == "object" {
+        if !v.is_object() { return false }
+        let props = spec.get("properties") ?? return depth != 0
+        if spec.get("required") is .Some(mandatory) {
+            let keys = mandatory.elems()
+            loop {
+                let .Some(item) = keys.next(mandatory) else { break }
+                let key = item.as_str() ?? return false
+                if !v.get(key).is_some() { return false }
+            }
+        }
+        let fields = v.fields()
+        loop {
+            let .Some(kv) = fields.next(v) else { break }
+            // The alias is validated against the existing cap schema. It
+            // remains intact in the approval text, ticket and receipt ledger.
+            let key=if build && depth==0 && kv.key_str()=="max_output_tokens" { "max_chars" } else { kv.key_str() }
+            let child = props.get(key) ?? return false
+            if !schema6(child,kv.value,depth+1) { return false }
+        }
+        return true
+    }
+    depth != 0 && kind.is_empty()
+}
+
+priv fn contract6(c: Call) -> bool {
+    if c.id.is_empty() || !safe_text(c.id,false) || c.arguments.len() > 131072 { return false }
+    if std.os.windows() && !windows_tool10(c.name) { return false }
+    let doc = strict(registry6()) ?? return false
+    let args = strict(c.arguments) ?? return false
+    let rows = doc.root()
+    let it = rows.elems()
+    loop {
+        let .Some(t) = it.next(rows) else { break }
+        let f = t.get("function") ?? return false
+        if field(f,"name") == c.name {
+            let p = f.get("parameters") ?? return false
+            let build=c.name=="bash" && build_profile9(field(args.root(),"command"))>=10
+            return schema6(p,args.root(),0,build)
+        }
+    }
+    false
+}
+
+priv fn local6(name: str) -> bool {
+    match name { "read" | "glob" | "grep" | "ls" | "write" | "edit" => true, _ => false }
+}
+
+priv fn resource6(name: str) -> bool {
+    match name {
+        "skill" | "skillFetchAssets" | "validate_skill" | "install_skill" | "uninstall_skill" |
+        "lsp" | "render_ui" | "kim_model_status" | "kim_judge_messages" | "web_search" | "web_fetch" => true,
+        _ => false,
+    }
+}
+
+priv fn state6(name: str) -> bool {
+    match name {
+        "notebook_read" | "notebook_write" | "reminder_create" | "reminder_cancel" | "reminder_list" |
+        "task_create" | "task_cancel" | "task_list" | "team_create" | "team_delete" | "team_list_messages" |
+        "team_message" | "intent_create" | "intent_step_update" | "intent_stage_artifact" | "intent_salvage" |
+        "goal_get" | "goal_request_complete" | "goal_request_blocked" => true,
+        _ => false,
+    }
+}
+
+priv fn is_readonly6(name: str) -> bool {
+    match name {
+        "read" | "ls" | "grep" | "glob" | "tool_search" | "ask_user" | "AskUserQuestion" |
+        "skill" | "skillFetchAssets" | "validate_skill" | "lsp" | "kim_model_status" |
+        "goal_get" | "notebook_read" | "team_list_messages" | "task_list" | "reminder_list" |
+        "list_agents" | "wait_agent" => true,
+        _ => false,
+    }
+}
+
+priv fn valid6(c: Call) -> bool {
+    // Explicitly discoverable phase-five alias, outside the 2.0.0 prefix.
+    if c.name=="ls" { return tool_valid(c) }
+    if !contract6(c) { return false }
+    if local6(c.name) { return tool_valid(c) }
+    if c.name == "bash" { return shell6_valid(c) }
+    if resource6(c.name) { return resource6_valid(c) }
+    if state6(c.name) { return state6_valid(c) }
+    if c.name == "tool_search" || c.name == "ask_user" || c.name == "AskUserQuestion" { return true }
+    crew_valid6(c)
+}
+
+priv fn choose_answer6(item: std.json.DocNode) -> Option<str> needs { HostIO, std.sys.Stdio } fails { std.sys.IoError } {
+    let question = field(item,"question")
+    if question.trim().is_empty() || question.len()>2048 || !safe_text(question,true) { return .None }
+    let labels: Vec<str> = []
+    let prompt = "\n$question\n"
+    if item.get("options") is .Some(options) {
+        if options.len() < 2 || options.len() > 4 { return .None }
+        let it = options.elems()
+        loop {
+            let .Some(opt) = it.next(options) else { break }
+            let label = field(opt,"label")
+            if label.trim().is_empty() || !safe_text(label,false) || label.len()>512 { return .None }
+            labels.push(label.clone())
+            let desc = field(opt,"description")
+            let preview = field(opt,"preview")
+            prompt.push("  ${labels.len()}  $label  $desc\n")
+            if !preview.is_empty() { prompt.push("$preview\n") }
+        }
+    }
+    let many = if item.get("multiSelect") is .Some(flag) { flag.as_bool() == .Some(true) } else { false }
+    if many { prompt.push("多个序号用逗号分隔。") }
+    let placeholder = field(item,"placeholder")
+    prompt.push("输入序号或直接回答，留空取消。$placeholder\n")
+    if prompt.len()>16384 || !safe_text(prompt,true) || HostIO.prompt_ready()==0 { return .None }
+    std.sys.Stdio.write_out(prompt)?
+    let input = editor(true)
+    let answer = edit(mut input,[])? ?? return .None
+    if answer.trim().is_empty() { return .None }
+    if labels.is_empty() { return .Some(answer.clone()) }
+    let parts = answer.replace("，",",").split(",")
+    if parts.len() > 1 && !many { return .Some(answer.clone()) }
+    let picked: Vec<str> = []
+    for part in parts {
+        let i = std.num.parse_u64(part.trim()) ?? return .Some(answer.clone())
+        if i==0 || i>labels.len() { return .None }
+        picked.push(labels[i-1].clone())
+    }
+    .Some(std.text.join(picked,", "))
+}
+
+priv fn ask6(c: Call, tty: bool) -> ToolResult needs { HostIO, std.sys.Stdio } fails { std.sys.IoError } {
+    if !tty { return ToolResult {text:"本轮没有交互终端，未获得用户回答。"} }
+    let doc = strict(c.arguments) ?? return ToolResult {}
+    HostIO.busy(3)
+    defer HostIO.busy(2)
+    let answers: Vec<str> = []
+    if c.name == "ask_user" {
+        let answer = choose_answer6(doc.root())? ?? return ToolResult { text:"用户没有回答。" }
+        return tool_output(answer,16384)
+    }
+    let questions = doc.root().get("questions") ?? return ToolResult {}
+    if questions.len()<1 || questions.len()>4 { return ToolResult {} }
+    let it = questions.elems()
+    loop {
+        let .Some(item) = it.next(questions) else { break }
+        let answer = choose_answer6(item)? ?? return ToolResult { text:"用户没有回答。" }
+        let q = std.json.encode(field(item,"question"))
+        answers.push("{\"question\":$q,\"answer\":${std.json.encode(answer)}}")
+    }
+    let data = std.text.join(answers,",")
+    tool_output("{\"answers\":[$data]}",65536)
+}
+
+priv fn dispatch6(c: Call, mut grant: ToolGrant, sid: str, opts: Options, target: Target,
+                  context: str, mut crew: Vec<Member6>, token: [u8]) -> ToolResult
+    needs { Crew6, State6, ProjectTools, HostIO, Resource6, Shell6, std.sys.FsSys, std.sys.Stdio,
+            std.sys.Clock, std.sys.Env, std.sys.Random }
+    fails { std.sys.IoError } {
+    if local6(c.name) { return tool_run(c,mut grant) }
+    if c.name == "bash" { return shell6_run(c,mut grant) }
+    if state6(c.name) { return state6_run(c,mut grant,sid,job_binding6(target)) }
+    if resource6(c.name) { return resource6_run(c,mut grant) }
+    let proof = grant.approved.clone()
+    grant.approved = .None
+    let .Some(original) = proof else { return ToolResult {} }
+    if grant.requestSource != "agent" || original.id != c.id || original.name != c.name ||
+        original.arguments != c.arguments || !valid6(c) { return ToolResult {} }
+    if c.name == "ask_user" || c.name == "AskUserQuestion" { return ask6(c,grant.interactive)? }
+    if c.name == "tool_search" {
+        let doc = strict(c.arguments) ?? return ToolResult {}
+        let q = field(doc.root(),"query").trim()
+        if q.is_empty() { return ToolResult {} }
+        let found = discover6(q)
+        return tool_output(found,65536)
+    }
+    if !is_readonly6(c.name) && (!grant.interactive || !grant.manual || grant.auto) { return ToolResult {} }
+    crew_run6(c,opts,target,context,mut crew,token)
+}

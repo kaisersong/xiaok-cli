@@ -1,0 +1,34 @@
+namespace fastcli
+
+@derive(std.Json)
+priv struct Message {
+    role: str
+    content: str
+}
+
+@derive(std.Json)
+priv struct Output {
+    sessionId: str
+    text: str
+    usage: Usage
+    num_turns: u64 = 1
+    ask_user_calls: u64 = 0
+    tool_calls: Vec<str> = []
+    duration_ms: u64
+}
+
+priv fn pipe_line() -> Option<str> needs { HostIO } fails { std.Malformed } {
+    let line = std.bytes.Bytes.new()
+    loop {
+        let k = HostIO.key(-1)
+        if k == -3 { fail std.Malformed { at: line.len() } }
+        if k < 0 {
+            if line.is_empty() || HostIO.signal() != 0 { return .None }
+            break
+        }
+        if k == 10 { break }
+        if line.len() > 65_536 { break }
+        if k != 13 { line.push_byte(k.to_u8()) }
+    }
+    .Some(line.to_str()?)
+}

@@ -1,0 +1,233 @@
+namespace fastcli
+
+// Scoped to this project in this profile. Archive records and pre-background
+// jobs never acquire the right to run unattended.
+@derive(std.Json)
+priv struct Notice7 {
+    session:str
+    id:str
+    kind:str
+    label:str
+    atMs:u64
+    text:str
+    ok:bool
+    shown:bool = false
+}
+
+priv fn job_seal7(j:Job6,binding:str) -> str needs {State6,std.sys.Env} {
+    let buf = std.bytes.Bytes.zeroed(256)
+    let view = buf.slice_mut(0,256)
+    let n = State6.identity(base6(),mut view)
+    if n<=0 { return "" }
+    buf.truncate(n.to_u64())
+    let identity = buf.to_str() ?? return ""
+    let fields:Vec<str> = ["v7",identity,j.session.clone(),j.reminderId.clone(),j.kind.clone(),
+        "${j.createdMs}",j.original.clone(),binding.clone()]
+    if j.source=="user" { fields.push("user") }
+    "v7-${std.enc.hex_str(std.crypto.sha256(std.json.encode(fields)))}"
+}
+
+priv fn authorized_job7(j:Job6,data:Store6,target:Target,background:bool) -> bool needs {State6,std.sys.Env} {
+    if !session_id_ok(j.session) { return false }
+    // A legacy online notification carries no permission to contact a model.
+    if !background && data.taskRoutes.is_empty() && j.kind=="reminder" { return true }
+    let binding = job_binding6(target)
+    if j.availability=="session_or_daemon" {
+        binding = job_seal7(j,binding)
+        if binding.is_empty() { return false }
+    } else {
+        if background || j.availability!="online_session_only" { return false }
+        if j.kind=="reminder" { return true }
+    }
+    for route in data.taskRoutes {
+        if route.id==j.reminderId && route.binding==binding { return true }
+    }
+    false
+}
+
+// Called only from the sequential owner loop between requests. A retained
+// daemon claim belongs to an interrupted previous owner. Foreground claims
+// never carry this marker and must never be acknowledged by another process.
+priv fn abandoned7() -> Vec<Job6> needs {State6,std.sys.Env,std.sys.FsSys} {
+    defer State6.end()
+    let data=project_store7(false) ?? return []
+    let jobs:Vec<Job6>=[]
+    for j in data.jobs {
+        if job_owner7(j) && j.availability=="session_or_daemon" && j.status=="running" &&
+            j.claim=="daemon:${j.reminderId}:${j.count}" && session_id_ok(j.reminderId) && session_id_ok(j.session) {
+            jobs.push(j.clone())
+        }
+    }
+    jobs
+}
+
+priv fn due_sessions7() -> Vec<str> needs {State6,std.sys.Env,std.sys.FsSys,std.sys.Clock} {
+    defer State6.end()
+    let data = project_store7(false) ?? return []
+    let now = now6()
+    let seen = Set.new<str>()
+    let ids:Vec<str> = []
+    for job in data.jobs {
+        if job_owner7(job) && job.status=="pending" && job.availability=="session_or_daemon" &&
+            job.dueMs<=now && session_id_ok(job.session) && seen.insert(job.session.clone()) {
+            ids.push(job.session.clone())
+        }
+    }
+    ids
+}
+
+priv fn inbox7(filter:str, pending:bool) -> Option<Vec<Notice7>>
+    needs {State6,std.sys.Env,std.sys.FsSys} {
+    if !filter.is_empty() && !session_id_ok(filter) { return .None }
+    defer State6.end()
+    let data = project_store7(false) ?? return .None
+    let result:Vec<Notice7> = []
+    for n in data.inbox {
+        if !filter.is_empty() && n.session!=filter { continue }
+        if pending && n.shown { continue }
+        result.push(n.clone())
+    }
+    .Some(result)
+}
+
+priv fn seen7(sid:str,items:Vec<Notice7>,requestSource:str) -> bool needs {State6,std.sys.Env,std.sys.FsSys} {
+    if requestSource!="user" || !session_id_ok(sid) { return false }
+    defer State6.end()
+    let data = read6(sid,false) ?? return false
+    for i in 0..data.inbox.len() {
+        let entry = data.inbox[i].clone()
+        if entry.session!=sid || entry.shown { continue }
+        for item in items {
+            if item.id==entry.id && item.session==sid {
+                entry.shown=true
+                data.inbox[i]=entry.clone()
+                break
+            }
+        }
+    }
+    save6(data,"user")==1
+}
+
+priv fn show_inbox7(sid:str) needs {State6,std.sys.Env,std.sys.FsSys,std.sys.Stdio} fails {std.sys.IoError} {
+    let items = inbox7(sid,true) ?? return
+    if items.is_empty() { return }
+    for n in items {
+        let title = if !n.ok {"后台执行中断"} else if n.kind=="reminder" {"提醒"} else {"定时任务"}
+        let plain = safe_result(n.text).replace("\n","\n│ ")
+        std.sys.Stdio.write_out("后台$title · $plain\n")?
+    }
+    let _ = seen7(sid,items,"user")
+}
+
+// Only a free session can be claimed offline. A foreground plan/dry run keeps
+// the live session lock. The durable claim precedes any external request.
+priv fn claim7(sid:str,opts:Options,target:Target) -> Option<Due6>
+    needs {HostIO,State6,SessionIO,Shell6,std.sys.Env,std.sys.Clock,std.sys.FsSys,std.sys.Random} {
+    defer session_close()
+    let s = session_open(agent_binding(target),target.model,sid,false,"") ?? return .None
+    if s.id!=sid || State6.wait_owner(0)!=1 { return .None }
+    state6_due(sid,opts,target,s.messages!="[]",true)
+}
+
+priv fn scheduled7(due:Due6,opts:Options,target:Target) -> Option<str>
+    needs {State6,HostIO,Network,Shell6,std.sys.Stdio,std.sys.FsSys,std.sys.Env} {
+    if due.kind=="reminder" { return .Some(due.content.clone()) }
+    if due.kind!="task" || !task_policy6(due.original) { return .None }
+    let token = std.bytes.Bytes.new()
+    defer token.truncate_zeroize(0)
+    let current = default_target(opts) ?? return .None
+    if job_binding6(current)!=job_binding6(target) || State6.wait_owner(0)!=1 || !unlock9(mut current,false,mut token) { return .None }
+    let one = std.json.encode(Message {role:"user",content:due.prompt.clone()})
+    let model = std.json.encode(current.model)
+    let body = "{\"model\":$model,\"stream\":true,\"messages\":[$one]}"
+    let silent = editor(false)
+    HostIO.busy(1)
+    defer HostIO.busy(0)
+    try {
+        let reply = request9(current,token,body,opts.timeout_ms,false,mut silent,[],opts.tailnet)?
+        if !reply.calls.is_empty() || reply.text.trim().is_empty() || reply.text.len()>16384 || !safe_text(reply.text,true) {
+            return .None
+        }
+        .Some(reply.text.clone())
+    } catch { _ => { std.sys.Stdio.eprintln("定时模型请求中断或未完成。"); .None } }
+}
+
+priv fn status7(pid:i32) -> u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    if pid<0 {
+        std.sys.Stdio.eprintln("后台服务不可用，请检查项目和配置目录权限、模型选择或其他运行实例。")
+        return 2
+    }
+    std.sys.Stdio.write_out("{\"running\":${pid>0},\"pid\":$pid}\n")?
+    0
+}
+
+priv fn daemon7(args:Vec<str>) -> u8
+    needs {HostIO,SessionIO,State6,Shell6,Network,std.sys.Clock,std.sys.Env,std.sys.FsSys,std.sys.Stdio,std.sys.Random}
+    fails {std.sys.IoError} {
+    if args.len()<2 { return status7(-1)? }
+    let op = if args[1]=="update" {"restart"} else {args[1].clone()}
+    let cwd = std.sys.cwd() ?? return status7(-1)?
+    let key = std.enc.hex_str(std.crypto.sha256(cwd))
+    if op=="inbox" {
+        let filter = if args.len()==4 && args[2]=="--resume" && session_id_ok(args[3]) { args[3].clone() }
+            else if args.len()==2 {""} else { return status7(-1)? }
+        let items = inbox7(filter,false) ?? return status7(-1)?
+        std.sys.Stdio.write_out("${std.json.encode(items)}\n")?
+        return 0
+    }
+    if op=="status" || op=="stop" {
+        if args.len()!=2 { return status7(-1)? }
+        return status7(State6.lease(base6(),key,if op=="stop" {2} else {0}))?
+    }
+    if !one6(["serve","start","restart"],op) { return status7(-1)? }
+    let child = op=="serve" && args.len()>2 && args[2]=="--child"
+    let extra:Vec<str> = []
+    let index:u64 = if child {3} else {2}
+    while index<args.len() {
+        let k = args[index]
+        if !one6(["-m","--model","--allow-tailnet-http","--timeout-ms"],k) { return status7(-1)? }
+        extra.push(k.clone())
+        index+=1
+        if k!="--allow-tailnet-http" {
+            if index==args.len() { return status7(-1)? }
+            extra.push(args[index].clone())
+            index+=1
+        }
+    }
+    let a = agent_options(extra) ?? return status7(-1)?
+    let opts = a.common
+    if HostIO.setup(0)!=1 { return status7(-1)? }
+    defer HostIO.restore()
+    let target = default_target(opts) ?? return status7(-1)?
+    if op!="serve" {
+        let old = State6.lease(base6(),key,if op=="restart" {2} else {0})
+        if old!=0 { return status7(old)? }
+        let pid = State6.detach(opts.model,if opts.tailnet {1} else {0},opts.timeout_ms)
+        return status7(pid)?
+    }
+    let pid = State6.lease(base6(),key,1)
+    if pid<=0 { return status7(-1)? }
+    defer State6.drop_owner()
+    defer net_close()
+    if child {
+        if State6.handshake()!=1 { return 2 }
+    } else { let _ = status7(pid)? }
+    let delay:i32 = 0
+    while State6.wait_owner(delay)==1 {
+        delay=650
+        for j in abandoned7() {
+            if State6.wait_owner(0)!=1 { return 0 }
+            let note="后台服务中断，未能确认本次结果。请先核对，任务不会自动重试。"
+            if !state6_ack(j.session,j.claim,false,note) { return 1 }
+        }
+        let ids = due_sessions7()
+        for sid in ids {
+            let .Some(due) = claim7(sid,opts,target) else { continue }
+            let result = scheduled7(due,opts,target)
+            let answer = result.clone() ?? "未能确认定时任务结果。请检查模型和权限，任务不会自动重试。"
+            if !state6_ack(sid,due.id,result.is_some(),answer) { return 1 }
+            delay=40
+        }
+    }
+    0
+}

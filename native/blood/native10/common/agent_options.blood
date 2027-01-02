@@ -1,0 +1,141 @@
+namespace fastcli
+
+priv struct AgentOptions {
+    common: Options
+    resume: str = ""
+    fork_id: str = ""
+    continuing: bool = false
+    list: bool = false
+    import_path: str = ""
+    view: bool = false
+    mode: str = "interactive"
+    routes: Vec<str> = []
+    full: bool = false
+    dry: bool = false
+    native_build10: bool = false
+    limit: u64 = 16
+}
+
+priv fn agent_options(args: Vec<str>) -> Option<AgentOptions> {
+    let a = AgentOptions { common: Options { agent: true } }
+    let base: Vec<str> = []
+    let max_set = false
+    let print_flag = false
+    let prompt = ""
+    let i: u64 = 0
+    if !args.is_empty() && args[0] == "chat" { i = 1 }
+    if args.len() >= 2 && args[0] == "sessions" && args[1] == "list" {
+        a.list = true
+        i = 2
+    }
+    if args.len() >= 3 && args[0]=="sessions" && (args[1]=="import" || args[1]=="view") {
+        if args[2].trim().is_empty() || args[2].starts_with("-") { return .None }
+        if args[1]=="import" { a.import_path = args[2].clone() }
+        else { a.resume = args[2].clone(); a.view = true }
+        i = 3
+    }
+    while i < args.len() {
+        let k = args[i]
+        i += 1
+        if !k.starts_with("-") || k == "--" {
+            if !prompt.is_empty() { return .None }
+            if k == "--" {
+                if i+1 != args.len() { return .None }
+                prompt = args[i].clone()
+                i += 1
+            } else { prompt = k.clone() }
+            if prompt.trim().is_empty() { return .None }
+            continue
+        }
+        if (k == "-p" || k == "--print") && !print_flag { print_flag = true; continue }
+        if k == "--full" && !a.full { a.full = true; continue }
+        if k == "--windows-native-build" && std.os.windows() && !a.native_build10 {
+            a.native_build10=true
+            continue
+        }
+        if k == "--dry-run" && !a.dry { a.dry = true; continue }
+        if k == "--auto" || k == "--plan" || k == "--yolo" {
+            if a.mode != "interactive" { return .None }
+            a.mode = k[2..k.len()].clone()
+            continue
+        }
+        if k == "--allow-tailnet-http" && !a.common.tailnet { a.common.tailnet = true; continue }
+        if k == "--stream" || k == "--json" { base.push(k.clone()); continue }
+        if (k == "-c" || k == "--continue") && !a.continuing {
+            a.continuing = true
+            continue
+        }
+        if i == args.len() { return .None }
+        let v = args[i]
+        i += 1
+        if v.is_empty() { return .None }
+        match k {
+            "--fake-ip-host" => {
+                if a.routes.len()>=16 { return .None }
+                a.routes.push(v.clone())
+            },
+            "--resume" | "-r" => {
+                if !a.resume.is_empty() { return .None }
+                a.resume = v.clone()
+            },
+            "--fork-session" => {
+                if !a.fork_id.is_empty() { return .None }
+                a.fork_id = v.clone()
+            },
+            "--max-turns" => {
+                if max_set { return .None }
+                max_set = true
+                a.limit = std.num.parse_u64(v) ?? 0
+                if a.limit == 0 || a.limit > 64 { return .None }
+            },
+            "-m" | "--model" | "--port" | "--timeout-ms" => {
+                base.push(k.clone())
+                base.push(v.clone())
+            },
+            _ => return .None,
+        }
+    }
+    if a.continuing && (!a.resume.is_empty() || !a.fork_id.is_empty()) { return .None }
+    if !a.resume.is_empty() && !a.fork_id.is_empty() { return .None }
+    if print_flag && prompt.is_empty() { return .None }
+    if !prompt.is_empty() { base.push("-p"); base.push(prompt.clone()) }
+    let opts = options(base) ?? return .None
+    if a.list && (!opts.prompt.is_empty() || opts.stream || a.continuing ||
+        !a.resume.is_empty() || !a.fork_id.is_empty()) { return .None }
+    if (a.view || !a.import_path.is_empty()) && (!opts.prompt.is_empty() || opts.stream || a.continuing ||
+        !a.fork_id.is_empty() || (!a.view && !a.resume.is_empty()) || a.mode!="interactive" || a.dry || a.full) { return .None }
+    if a.common.tailnet && opts.port != 0 { return .None }
+    if a.native_build10 && (a.mode=="plan" || a.dry || !opts.prompt.is_empty() ||
+        a.view || a.list || !a.import_path.is_empty() || opts.stream) { return .None }
+    opts.agent = true
+    opts.tailnet = a.common.tailnet
+    a.common = opts
+    .Some(a)
+}
+
+priv fn safe_result(s: str) -> str {
+    if !safe_text(s, true) { return "Tool output withheld: unsafe control characters." }
+    if s.len() > 131_072 { return "Tool output withheld: request a smaller range." }
+    s.clone()
+}
+
+test "explicit model and session arguments are unambiguous" {
+    assert agent_options(["--auto","-c","--resume","other"]).is_none()
+    assert agent_options(["--fork-session","id","--resume","other"]).is_none()
+    assert agent_options(["--request-file","/path","--port","80"]).is_none()
+    assert agent_options(["--yolo","--plan"]).is_none()
+    assert agent_options(["--windows-native-build"]).is_some()==std.os.windows()
+    assert agent_options(["--windows-native-build","--windows-native-build"]).is_none()
+    assert agent_options(["--windows-native-build","-p","test"]).is_none()
+    assert agent_options(["sessions","list","--windows-native-build"]).is_none()
+    assert agent_options(["chat","-m","server","-p","hi","--json","-c"]).is_some()
+    assert agent_options(["--port","80","--model","m","--allow-tailnet-http"]).is_none()
+    for url in ["http://100.64.0.1:80/v1","http://100.127.1.254:8000/v1"] {
+        assert !net_allowed_url(url)
+        assert net_allowed_url(url,true)
+    }
+    for url in ["http://100.63.1.2:88","http://100.128.1.2:88","http://100.064.2.3:88",
+                "http://100.64.0.1:88@outside/","http://100.64.4:80","http://100.64.2.2"] {
+        assert !net_allowed_url(url,true)
+    }
+}

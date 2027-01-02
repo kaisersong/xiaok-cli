@@ -1,0 +1,18 @@
+{
+  "version": "2.1.0",
+  "artifacts": {
+    "darwin-arm64": {
+      "sha256": "d31fa6e97defc58a2c80830b6ee6611a96b1ca5a394915750b791ed0e4ad4087",
+      "size": 1777282
+    },
+    "win32-x64": {
+      "sha256": "3143b71dcfc5947dc37eaf9e0493bedb5d556b8f7a72a1f32916a44369ea5bf0",
+      "size": 3110912
+    },
+    "win32-arm64": {
+      "sha256": "4000187eda60289365a41cd4a1e244045571f3ae70d3c6bad4e949e5876014bb",
+      "size": 2759680
+    }
+  },
+  "compatSHA256": "cfba1548e2e4e244f0cab899645a32e6d9a96ce885a3182218e2b6397111dd20"
+}

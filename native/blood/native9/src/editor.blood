@@ -1,0 +1,440 @@
+namespace fastcli
+
+// Cursor offsets are UTF-8 bytes. Editing and horizontal scrolling move by
+// extended grapheme clusters, while ANSI cursor motion counts terminal cells.
+priv struct EditLine {
+    text: str = ""
+    cursor: u64 = 0
+    indirect: bool = false
+}
+
+priv fn edit_safe(s: str) -> bool {
+    if s.len() > 65_536 { return false }
+    safe_text(s,true)
+}
+
+// A pasted source block stays one editable record. Display LF/TAB as one
+// visible cell each, so terminal control characters never move the cursor.
+priv fn cells8(s:str, first:u64, last:u64) -> u64 {
+    if last == first+1 && (s.byte(first)==9 || s.byte(first)==10) { return 1 }
+    std.text.str_width_range(s,first,last)
+}
+
+priv fn word_edge8(s:str, cursor:u64, forward:bool) -> u64 {
+    let pos=cursor
+    let in_word=false
+    loop {
+        if (forward && pos==s.len()) || (!forward && pos==0) { break }
+        let next=if forward { std.text.next_grapheme(s,pos) } else { std.text.prev_grapheme(s,pos) }
+        let b=s.byte(if forward { pos } else { next })
+        let space=b==32 || b==10 || b==9
+        if in_word && space { break }
+        if !space { in_word=true }
+        pos=next
+    }
+    pos
+}
+
+priv fn complete8(mut line:EditLine) {
+    if !line.text.starts_with("/") || line.cursor!=line.text.len() { return }
+    let found=""
+    for item in ["/help","/version","/context","/compact","/statusline","/diff","/review","/clear","/new",
+                 "/exit","/quit","/goal","/mode","/model","/models","/plugins","/tools","/session","/inbox","/reminder"] {
+        if item.starts_with(line.text) {
+            if !found.is_empty() { return }
+            found=item.clone()
+        }
+    }
+    if !found.is_empty() { line.text=found; line.cursor=line.text.len() }
+}
+
+priv fn edit_draw(line: EditLine) needs { HostIO, std.sys.Stdio } fails { std.sys.IoError } {
+    let width = HostIO.columns()
+    let room: u64 = if width > 3 { width.to_u64() - 3 } else { 0 }
+    let text = line.text
+    let left = line.cursor
+    let right = line.cursor
+    let used: u64 = 0
+    let back: u64 = 0
+    loop {
+        if left == 0 { break }
+        let prev = std.text.prev_grapheme(text, left)
+        let cells = cells8(text, prev, left)
+        if used + cells > room { break }
+        left = prev
+        used += cells
+    }
+    loop {
+        if right == text.len() { break }
+        let next = std.text.next_grapheme(text, right)
+        let cells = cells8(text, right, next)
+        if used + back + cells > room { break }
+        right = next
+        back += cells
+    }
+    let visible = text[left..right].clone().replace("\n","↵").replace("\t","⇥")
+    let suffix = if back > 0 { "\x1b[${back}D" } else { "" }
+    std.sys.Stdio.write_out("\r\x1b[2K❯ $visible$suffix")?
+}
+
+priv fn edit_replace(mut line: EditLine, lo: u64, hi: u64, insert: str) {
+    if line.text.len() - (hi-lo) + insert.len() > 65_536 { return }
+    if lo == line.text.len() {
+        line.text.push(insert)
+    } else {
+        let prefix = line.text[0..lo].clone()
+        let suffix = line.text[hi..line.text.len()].clone()
+        line.text = "$prefix$insert$suffix"
+    }
+    line.cursor = lo + insert.len()
+}
+
+// Consume the entire bracketed paste before editing. Invalid or oversized data
+// is discarded through the closing marker, never reinterpreted as commands.
+priv fn edit_paste() -> Option<str> needs { HostIO } {
+    let stop = "\x1b[201~"
+    let matched: u64 = 0
+    let invalid = false
+    let interrupted = false
+    let cr = false
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let k = HostIO.key(-1)
+        if k == -1 { return .None }
+        if k == -3 {
+            // Keep consuming the invalid transaction so a pasted CR cannot submit.
+            // A second Ctrl-C can still leave a terminal with a missing end marker.
+            if interrupted { return .None }
+            interrupted = true
+            invalid = true
+            continue
+        }
+        if k < 0 { continue }
+        let b = k.to_u8()
+        if b == stop.byte(matched) {
+            matched += 1
+            if matched == stop.len() { break }
+            continue
+        }
+        if matched > 0 {
+            invalid = true
+            matched = if b == 27 { 1 } else { 0 }
+        }
+        if invalid { continue }
+        if b == 10 && cr {
+            cr = false
+            continue
+        }
+        cr = b == 13
+        if buf.len() >= 65_536 { invalid = true }
+        else if b==13 { buf.push_byte(10) }
+        else if b==9 || b==10 { buf.push_byte(b) }
+        else if b < 32 || b == 127 { invalid = true }
+        else { buf.push_byte(b) }
+    }
+    if invalid { return .Some("") }
+    let text = buf.to_str() ?? ""
+    if edit_safe(text) { .Some(text) } else { .Some("") }
+}
+
+// Decode just the input sequences used by a single-line editor.
+priv fn edit_escape(mut clear: bool) -> i32 needs { HostIO } {
+    let intro = HostIO.key(45)
+    if intro == -2 { return 27 }
+    if intro==10 || intro==13 { return 10 }
+    if intro==98 { return 307 }
+    if intro==102 { return 308 }
+    if intro==127 { return 23 }
+    if intro != 91 && intro != 79 {
+        clear = true
+        return intro
+    }
+    let code: str = ""
+    loop {
+        let k = HostIO.key(80)
+        if k < 0 { return k }
+        if k < 32 || k > 126 || code.len() >= 16 { return -2 }
+        std.text.push_scalar(mut code, k.to_u32())
+        if k >= 64 { break }
+    }
+    match code {
+        "A" => 301, "B" => 302, "C" => 303, "D" => 304,
+        "H" | "1~" | "7~" => 1, "F" | "4~" | "8~" => 5,
+        "13;2u" | "13;3u" | "13;2~" | "13;5u" | "13;6u" | "27;2;13~" | "27;3;13~" => 10,
+        "122;6u" | "27;6;122~" => 309, "Z" => 310,
+        "1;5D" | "1;3D" => 307, "1;5C" | "1;3C" => 308,
+        "5~" => 311, "6~" => 312, "3~" => 305, "200~" => 306, _ => -2
+    }
+}
+
+// Ring of the previous 32 edits. Moving the cursor is not an edit.
+priv struct Revisions8 {
+    states: Vec<EditLine> = []
+    next: u64 = 0
+    count: u64 = 0
+    redo: Vec<EditLine> = []
+}
+
+priv fn remember8(mut r:Revisions8, line:EditLine) {
+    if r.next==r.states.len() { r.states.push(line.clone()) }
+    else { r.states[r.next]=line.clone() }
+    r.next=(r.next+1)%32
+    if r.count<32 { r.count+=1 }
+}
+
+priv struct Editor {
+    tty: bool = false
+    line: EditLine = EditLine {}
+    draft: EditLine = EditLine {}
+    index: u64 = 0
+    bytes: std.bytes.Bytes
+    armed: bool = false
+    queued: bool = false
+    queue8: EditLine = EditLine {}
+    esc8: bool = true
+    held8: EditLine = EditLine {}
+    closed: bool = false
+    shown: bool = false
+    width: i32 = 0
+    undo8: Revisions8 = Revisions8 {}
+    cut8: str = ""
+    search8: bool = false
+    needle8: str = ""
+    hit8: bool = false
+}
+
+priv fn editor(tty: bool) -> Editor {
+    Editor { tty, bytes: std.bytes.Bytes.new() }
+}
+
+priv fn revise8(mut e:Editor, forward:bool) {
+    if forward {
+        if e.undo8.redo.len()==0 { return }
+        let value=e.undo8.redo.pop() ?? EditLine {}
+        remember8(mut e.undo8,e.line)
+        e.line=value
+    } else {
+        if e.undo8.count==0 { return }
+        e.undo8.redo.push(e.line.clone())
+        e.undo8.next=(e.undo8.next+31)%32
+        e.undo8.count-=1
+        e.line=e.undo8.states[e.undo8.next].clone()
+    }
+    // Restored text is never a fresh local command or grant.
+    e.line.indirect=true
+}
+
+priv fn replace8(mut e:Editor,lo:u64,hi:u64,insert:str,cut:bool=false) {
+    if lo==hi && insert.is_empty() { return }
+    if e.line.text.len()-(hi-lo)+insert.len()>65_536 { return }
+    if cut { e.cut8=e.line.text[lo..hi].clone() }
+    remember8(mut e.undo8,e.line)
+    e.undo8.redo.clear()
+    edit_replace(mut e.line,lo,hi,insert)
+}
+
+priv fn recall8(mut e:Editor,history:Vec<str>,older:bool)
+    needs { HostIO, std.sys.Stdio } fails { std.sys.IoError } {
+    let index=if older { e.index } else { history.len() }
+    let previous=e.hit8
+    e.hit8=false
+    loop {
+        if index==0 { break }
+        index-=1
+        let text=history[index]
+        if edit_safe(text) && text.contains(e.needle8) {
+            e.hit8=true
+            e.index=index
+            e.line=EditLine {text:text.clone(),cursor:text.len(),indirect:true}
+            break
+        }
+    }
+    if older && !e.hit8 && previous { e.hit8=true }
+    let head="历史搜索 ${e.needle8}"
+    let value=if e.hit8 { e.line.text.clone() } else { "未找到" }
+    let shown=EditLine {text:"$head → $value",cursor:head.len(),indirect:true}
+    edit_draw(shown)?
+}
+
+priv fn scalar8(mut e:Editor, key:i32) -> str {
+    let b=key.to_u8()
+    if b<128 || b>=192 { e.bytes.clear() }
+    e.bytes.push_byte(b)
+    if e.bytes.len()<std.text.scalar_len(e.bytes.byte(0)) { return "" }
+    let value=e.bytes.to_str() ?? ""
+    e.bytes.clear()
+    if edit_safe(value) { value } else { "" }
+}
+
+@derive(Copy)
+priv enum Action { Idle, Wait, Cancel, Close, Submit, Cycle, Pages }
+
+priv fn keys(mut e: Editor, history: Vec<str>, busy: bool, timed: bool = false) -> Action
+    needs { HostIO, std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        let key = HostIO.key(if busy { 0 } else if e.armed { 2000 } else if timed { 1000 } else { -1 })
+        if busy && key == -2 { return .Idle }
+        if timed && key == -2 && !e.armed { return .Idle }
+        let indirect=busy || HostIO.direct_key()!=1
+        if key == 27 {
+            let clear = false
+            key = edit_escape(mut clear)
+            if clear {
+                e.bytes.clear()
+                continue
+            }
+        }
+        if key == -1 || key == 4 || (key == -3 && e.armed) {
+            if busy { return .Close }
+            std.sys.Stdio.write_out("\n已退出。\n")?
+            return .Close
+        }
+        if busy && key == -3 { return .Cancel }
+        if busy && key == 27 {
+            if e.esc8 { return .Cancel }
+            std.sys.Stdio.write_out("\n任务继续运行。按 Ctrl+C 可中断本轮。\n")?
+            return .Wait
+        }
+        e.armed = false
+        if key < 32 || key == 127 || key >= 256 { e.bytes.clear() }
+        if key==15 && timed && !indirect && !e.search8 { return .Pages }
+        if key==310 {
+            if !indirect && !e.search8 && !e.line.indirect && timed && HostIO.direct_key()==1 { return .Cycle }
+            continue
+        }
+        if key==18 && !busy {
+            let older=e.search8
+            if !older {
+                e.draft=e.line.clone()
+                e.needle8=e.line.text.clone()
+                e.search8=true
+                e.index=history.len()
+            }
+            recall8(mut e,history,older)?
+            continue
+        }
+        if e.search8 {
+            if key==27 || key == -3 {
+                e.line=e.draft.clone()
+                e.index=history.len()
+                e.search8=false
+                edit_draw(e.line)?
+                continue
+            }
+            if key==13 || key==303 || key==304 || key==5 || key==1 {
+                if !e.hit8 { continue }
+                e.search8=false
+                e.undo8=Revisions8 {}
+                edit_draw(e.line)?
+            } else {
+                if key==127 || key==8 {
+                    if !e.needle8.is_empty() {
+                        let n=std.text.prev_grapheme(e.needle8,e.needle8.len())
+                        e.needle8=e.needle8[0..n].clone()
+                    }
+                } else if key==21 { e.needle8="" }
+                else if key==306 {
+                    let .Some(value)=edit_paste() else { return .Close }
+                    if e.needle8.len()+value.len()<=65_536 { e.needle8.push(value) }
+                } else if key>=32 && key<=255 {
+                    let value=scalar8(mut e,key)
+                    if value.is_empty() || e.needle8.len()+value.len()>65_536 { continue }
+                    e.needle8.push(value)
+                } else { continue }
+                recall8(mut e,history,false)?
+                continue
+            }
+        }
+        let pos = e.line.cursor
+        let len = e.line.text.len()
+        if key == -3 {
+            e.line = EditLine {}
+            e.index = history.len()
+            e.undo8=Revisions8 {}
+            e.cut8=""
+            e.draft=EditLine {}
+            e.armed = true
+            std.sys.Stdio.write_out("\r\x1b[2K^C  2 秒内再按 Ctrl+C 退出\n")?
+        } else if key == 9 {
+            let previous=e.line.clone()
+            complete8(mut e.line)
+            if e.line.text!=previous.text {
+                remember8(mut e.undo8,previous)
+                e.undo8.redo.clear()
+            }
+        } else if key==12 && !busy { std.sys.Stdio.write_out("\x1b[2J\x1b[H")? }
+        else if key==26 || key==309 { revise8(mut e,key==309) }
+        else if key==25 && !e.cut8.is_empty() {
+            let value=e.cut8.clone()
+            replace8(mut e,pos,pos,value)
+            e.line.indirect=true
+        }
+        else if key==10 || (key==13 && busy && e.queued) {
+            replace8(mut e,pos,pos,"\n")
+        } else if key == 13 {
+            if indirect { e.line.indirect=true }
+            if !busy { std.sys.Stdio.write_out("\n")? }
+            return .Submit
+        } else if key==27 { continue }
+        else if key==21 && pos>0 {
+            replace8(mut e,0,pos,"",true)
+            e.index=history.len()
+        } else if key == 301 || key == 302 {
+            if key == 301 {
+                if e.index == 0 { continue }
+                if e.index == history.len() { e.draft = e.line.clone() }
+                e.index -= 1
+            } else {
+                if e.index == history.len() { continue }
+                e.index += 1
+            }
+            e.undo8=Revisions8 {}
+            if e.index == history.len() { e.line = e.draft.clone() }
+            else if edit_safe(history[e.index]) {
+                e.line = EditLine { text: history[e.index].clone(), cursor: history[e.index].len(), indirect:true }
+            }
+        } else if key==23 && pos>0 {
+            let lo=word_edge8(e.line.text,pos,false)
+            replace8(mut e,lo,pos,"",true)
+        } else if key==11 && pos<len {
+            replace8(mut e,pos,len,"",true)
+        } else if key==307 || key==308 {
+            e.line.cursor=word_edge8(e.line.text,pos,key==308)
+        } else if key == 304 && pos > 0 {
+            e.line.cursor = std.text.prev_grapheme(e.line.text, pos)
+        } else if key == 303 && pos < len {
+            e.line.cursor = std.text.next_grapheme(e.line.text, pos)
+        } else if key == 1 { e.line.cursor = 0 }
+        else if key == 5 { e.line.cursor = len }
+        else if (key == 8 || key == 127) && pos > 0 {
+            let lo = std.text.prev_grapheme(e.line.text, pos)
+            replace8(mut e,lo,pos,"")
+        } else if key == 305 && pos < len {
+            let hi = std.text.next_grapheme(e.line.text, pos)
+            replace8(mut e,pos,hi,"")
+        } else if key == 306 {
+            e.line.indirect=true
+            let .Some(value) = edit_paste() else { return .Close }
+            replace8(mut e,pos,pos,value)
+        } else if key >= 32 && key <= 255 && key != 127 {
+            let value=scalar8(mut e,key)
+            if value.is_empty() { continue }
+            replace8(mut e,pos,pos,value)
+        } else { continue }
+        if indirect { e.line.indirect=true }
+        if !busy { edit_draw(e.line)? }
+        if busy { return .Wait }
+    }
+}
+
+priv fn edit(mut e: Editor, history: Vec<str>) -> Option<str>
+    needs { HostIO, std.sys.Stdio } fails { std.sys.IoError } {
+    if e.closed { return .None }
+    e.index = history.len()
+    edit_draw(e.line)?
+    if e.queued { std.sys.Stdio.write_out("\n")? }
+    else if keys(mut e, history, false)? is .Close { return .None }
+    let line = e.line.text.clone()
+    e = editor(true)
+    .Some(line)
+}

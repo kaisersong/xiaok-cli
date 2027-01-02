@@ -1,0 +1,207 @@
+namespace fastcli
+
+// Use raw bytes even when a cut bisects a UTF-8 scalar or a CRLF pair.
+priv fn split_part(data: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(data)
+    out
+}
+
+priv fn mixed_sse() -> str {
+    let body = "\u{feff}: comment\r\nretry: 10\r\nunknown: ignored\r\n\r\n"
+    body.push("data: {\"choices\":\r")
+    body.push(r#"data:[{"index":0,"delta":{"role":"assistant","reasoning_content":"hidden","content":"你好"}}]}"#)
+    body.push("\r\r")
+    body.push(r#"data: {"choices":[{"delta":{"content":"🥝\n后续"},"finish_reason":"stop"}]}"#)
+    body.push("\n\ndata: {\"choices\":[],\r\n")
+    body.push(r#"data: "usage":{"prompt_tokens":42,"completion_tokens":7}}"#)
+    body.push("\r\n\r\ndata: [DONE]\n\n")
+    body
+}
+
+test "chunks each two-part boundary preserves Unicode, CR, LF, CRLF, multiple data and usage" {
+    provide { std.sys.Stdio.Null } {
+        let source = mixed_sse()
+        let raw: [u8] = source
+        for cut in 0..raw.len()+1 {
+            let s = Sse { line: std.bytes.Bytes.new() }
+            let r = Reply {}
+            feed(mut s, mut r, split_part(raw[0..cut]), false)?
+            assert r.done == (cut == raw.len())
+            feed(mut s, mut r, split_part(raw[cut..raw.len()]), false)?
+            assert r.done && r.finished && r.calls.is_empty()
+            assert r.text == "你好🥝\n后续"
+            assert r.usage.inputTokens == 42 && r.usage.outputTokens == 7
+        }
+    }
+}
+
+test "chunks bytewise feed emits visible text once and never commits a truncated prefix" {
+    provide { std.sys.Stdio.Capture } {
+        let raw = mixed_sse()
+        let s = Sse { line: std.bytes.Bytes.new() }
+        let r = Reply {}
+        let saw_text = false
+        let saw_usage = false
+        for i in 0..raw.len() {
+            assert !r.done
+            let part = std.bytes.Bytes.new()
+            part.push_byte(raw.byte(i))
+            feed(mut s, mut r, part, true)?
+            if !r.finished && r.text == "你好" {
+                assert std.sys.Stdio.Capture.stdout_text()? == "你好"
+                saw_text = true
+            }
+            if r.usage.inputTokens == 42 && !r.done { saw_usage = true }
+        }
+        assert r.done && r.finished && saw_text && saw_usage
+        assert std.sys.Stdio.Capture.stdout_text()? == "你好🥝\n后续"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+// Keep error classifications visible: a provider error must not look like
+// success, truncation, an oversized frame, or a terminal write failure.
+priv fn fold_outcome(mut r: Reply, json: str) -> str needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    try {
+        fold(mut r, json, true)?
+        "ok"
+    } catch {
+        Problem.BadStream => "bad", Problem.Incomplete => "incomplete",
+        Problem.TooLarge => "large", Problem.Filtered => "filtered",
+        Problem.Service => "service", _ => ?
+    }
+}
+
+test "chunks reject unknown finish, multiple choices, duplicate fields, bad role and invalid usage" {
+    provide { std.sys.Stdio.Null } {
+        let invalid = [
+            r#"{"choices":[{"delta":{"content":"x"},"finish_reason":"unknown"}]}"#,
+            r#"{"choices":[{"delta":{}},{"delta":{}}]}"#,
+            r#"{"choices":[{"index":1,"delta":{"content":"x"}}]}"#,
+            r#"{"choices":[{"delta":{"content":"x","\u0063ontent":"y"}}]}"#,
+            r#"{"choices":[{"delta":{"role":"user"}}]}"#,
+            r#"{"choices":[{"delta":{"function_call":{}}}]}"#,
+            r#"{"choices":[{"delta":{"content":"\ud800"}}]}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":-1}}"#,
+            r#"{"choices":[],"usage":{"completion_tokens":"2"}}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":6,"total_tokens":15}}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"total_tokens":10}}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":6,"total_tokens":"16"}}"#
+        ]
+        for json in invalid {
+            let r = Reply {}
+            assert fold_outcome(mut r, json)? == "bad"
+            assert !r.finished && !r.done
+        }
+        let valid=Reply {}
+        assert fold_outcome(mut valid, r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":6,"total_tokens":16}}"#)? == "ok"
+        assert valid.usage.inputTokens==10 && valid.usage.outputTokens==6
+        assert fold_outcome(mut valid, r#"{"choices":[],"usage":{"completion_tokens":1000000001}}"#)? == "large"
+    }
+}
+
+test "chunks with terminal hazards never reach stdout" {
+    provide { std.sys.Stdio.Capture } {
+        let hazards = ["\x1b[2J", "\u{009b}2J", "\u{202e}", "\u{2067}", "\u{2028}", "\r", "\x00"]
+        for hazard in hazards {
+            let encoded = std.json.encode("start$hazard")
+            let json = "{\"choices\":[{\"delta\":{\"content\":$encoded}}]}"
+            let r = Reply {}
+            assert fold_outcome(mut r, json)? == "bad"
+            assert r.text.is_empty()
+        }
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "chunks truncation and service or filter termination stay distinct from stop plus DONE" {
+    provide { std.sys.Stdio.Null } {
+        let r = Reply {}
+        assert fold_outcome(mut r, "[DONE]")? == "incomplete"
+        assert fold_outcome(mut r, r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#)? == "incomplete"
+        assert fold_outcome(mut r, r#"{"choices":[{"delta":{},"finish_reason":"content_filter"}]}"#)? == "filtered"
+        assert fold_outcome(mut r, r#"{"error":{"code":"fixture"}}"#)? == "service"
+        assert !r.done && !r.finished
+        assert fold_outcome(mut r, r#"{"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}"#)? == "ok"
+        assert r.finished && !r.done
+        assert fold_outcome(mut r, r#"{"choices":[{"delta":{"content":"late"}}]}"#)? == "bad"
+        assert r.text == "好" && !r.done
+        assert fold_outcome(mut r, "[DONE]")? == "ok"
+        assert r.done
+    }
+}
+
+test "chunks fragmented tool names and arguments remain proposals" {
+    provide { std.sys.Stdio.Capture } {
+        let r = Reply {}
+        fold(mut r, r#"{"choices":[{"delta":{"tool_calls":[{"type":"function","index":0,"id":"a","function":{"name":"re","arguments":"{\"file\":"}}]}}]}"#, true)?
+        assert !r.finished && !r.done
+        fold(mut r, r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"ad","arguments":"\"样本\"}"}}]},"finish_reason":"tool_calls"}]}"#, true)?
+        fold(mut r, "[DONE]", true)?
+        assert r.done && r.calls.len() == 1 && r.text.is_empty()
+        assert r.calls[0].name == "read" && r.calls[0].id == "a"
+        assert r.calls[0].arguments == r#"{"file":"样本"}"#
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "chunks reject empty tool lists, duplicate IDs, changed IDs, holes and malformed arguments" {
+    provide { std.sys.Stdio.Null } {
+        let invalid = [
+            "[]",
+            r#"[{"index":0,"id":"a","function":{"name":"one","arguments":"{}"}},{"index":1,"id":"a","function":{"name":"two","arguments":"{}"}}]"#,
+            r#"[{"index":0,"id":"a","function":{"name":"one","arguments":"{"}},{"index":0,"id":"b","function":{"arguments":"}"}}]"#,
+            r#"[{"index":1,"id":"a","function":{"name":"gap","arguments":"{}"}}]"#,
+            r#"[{"index":0,"id":"a","function":{"name":"x","arguments":"{"}}]"#,
+            r#"[{"index":0,"id":"a","function":{"name":"x","arguments":"[]"}}]"#,
+            r#"[{"index":0,"id":"a","function":{"name":"x","arguments":"{\"n\":1,\"n\":2}"}}]"#,
+            r#"[{"index":0,"id":"","function":{"name":"x","arguments":"{}"}}]"#,
+            r#"[{"index":0,"id":"a","function":{"name":"","arguments":"{}"}}]"#
+        ]
+        for calls in invalid {
+            let r = Reply {}
+            let json = "{\"choices\":[{\"delta\":{\"tool_calls\":$calls},\"finish_reason\":\"tool_calls\"}]}"
+            assert fold_outcome(mut r, json)? == "bad"
+            assert !r.finished && !r.done
+        }
+    }
+}
+
+test "chunks reject invalid UTF-8, event error and oversized unfinished data" {
+    provide { std.sys.Stdio.Null } {
+        let malformed = std.bytes.Bytes.new()
+        malformed.push_str("data: ")
+        malformed.push_byte(255)
+        malformed.push_byte(10)
+        let r = Reply {}
+        let s = Sse { line: std.bytes.Bytes.new() }
+        let bad = try { feed(mut s, mut r, malformed, false)?; false } catch {
+            Problem.BadStream => true, _ => ?
+        }
+        assert bad
+        let err = Sse { line: std.bytes.Bytes.new() }
+        let service = try { feed(mut err, mut r, split_part("event: error\r"), false)?; false } catch {
+            Problem.Service => true, _ => ?
+        }
+        assert service
+        let big = Sse { line: std.bytes.Bytes.new() }
+        let limit = try { feed(mut big, mut r, std.bytes.Bytes.zeroed(EVENT_LIMIT+1), false)?; false } catch {
+            Problem.TooLarge => true, _ => ?
+        }
+        assert limit && !r.done
+    }
+}
+
+test "validate the entire authority and path before opening a socket" {
+    for url in ["https://example.invalid:0/v1","https://example.invalid:65536/v1",
+                "https://example.invalid:/v1","https://example.invalid:12x/v1",
+                "https://:443/v1","https://.example.invalid/v1","https://test..invalid/",
+                "https://test.invalid//api","https://test.invalid/../api","https://test.invalid/./v1",
+                "https://test.invalid/%2fkey","https://test.invalid/v1?x=y","https://test.invalid#x",
+                "https://alice@test.invalid","http://127.0.0.1:80/?key=secret"] {
+        assert !net_allowed_url(url)
+    }
+    assert net_allowed_url("https://api.example.invalid:443/my-service/v1/chat/completions")
+    assert net_allowed_url("http://127.0.0.1:12345/v1")
+}

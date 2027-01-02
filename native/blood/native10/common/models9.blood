@@ -1,0 +1,289 @@
+namespace fastcli
+
+// V1 stored credentials against the legacy model slot, not a v2 provider.
+// Keep that exact slot. A v1 model name never selects a protocol.
+priv fn legacy9(root:std.json.DocNode,models:std.json.DocNode) -> Option<Target> {
+    let id=field(root,"defaultModel")
+    let c=models.get(id) ?? return .None
+    if !one6(["openai","claude","custom"],id) || !only(c,["model","baseUrl","apiKey"]) { return .None }
+    let name=field(c,"model")
+    let url=field(c,"baseUrl")
+    if c.get("model").is_some() && !model_name(name) { return .None }
+    if c.get("baseUrl").is_some() && url.is_empty() { return .None }
+    let provider=id.clone()
+    let proto="openai_legacy"
+    if id=="openai" {
+        if url.is_empty() { url="https://api.openai.com/v1" }
+        if !first_party9(provider,proto,url) { return .None }
+        if name.is_empty() { name="gpt-4o" }
+    } else if id=="claude" {
+        provider="anthropic"
+        proto="anthropic"
+        if url.is_empty() { url="https://api.anthropic.com" }
+        if !first_party9(provider,proto,url) { return .None }
+        if name.is_empty() { name="claude-opus-4-7" }
+    } else {
+        if url.is_empty() || !model_name(name) { return .None }
+        let base=no_slash9(url)
+        if first_party9("gemini","openai_responses",url) || base.ends_with("/responses") { proto="openai_responses" }
+        else if first_party9("anthropic","anthropic",url) || base.ends_with("/messages") { proto="anthropic" }
+    }
+    if !net_allowed_url(url,true) || endpoint9(url,proto).is_none() { return .None }
+    let slot:Vec<str>=["models",id,"apiKey"]
+    .Some(Target {provider,url,model:name,protocol9:proto,slot9:std.json.encode(slot)})
+}
+
+priv fn reserved9(id:str) -> bool {
+    one6(["openai","anthropic","deepseek","kimi","glm","gemini","minimax"],id)
+}
+
+priv fn supported9(p:str) -> bool {
+    p=="openai_legacy" || p=="openai_responses" || p=="anthropic"
+}
+
+priv fn no_slash9(base:str) -> str {
+    if base.ends_with("/") { return base[0..base.len()-1].clone() }
+    base.clone()
+}
+
+priv fn first_party9(id:str,protocol:str,base:str) -> bool {
+    let addr=no_slash9(base)
+    let chat=protocol=="openai_legacy"
+    match id {
+        "openai" => (chat || protocol=="openai_responses") && addr=="https://api.openai.com/v1",
+        "anthropic" => protocol=="anthropic" && one6(["https://api.anthropic.com","https://api.anthropic.com/v1"],addr),
+        "glm" => chat && one6(["https://open.bigmodel.cn/api/paas/v4","https://open.bigmodel.cn/api/coding/paas/v4"],addr),
+        "kimi" => chat && one6(["https://api.kimi.com/coding/v1","https://api.moonshot.cn/v1","https://api.moonshot.ai/v1"],addr),
+        "deepseek" => (chat && one6(["https://api.deepseek.com","https://api.deepseek.com/v1"],addr)) ||
+            (protocol=="anthropic" && addr=="https://api.deepseek.com/anthropic"),
+        "minimax" => chat && addr=="https://api.minimax.io/v1",
+        "gemini" => (chat || protocol=="openai_responses") && addr=="https://generativelanguage.googleapis.com/v1beta/openai",
+        _ => false,
+    }
+}
+
+priv fn endpoint9(url:str,protocol:str) -> Option<str> {
+    let base=no_slash9(url)
+    let suffix=match protocol {
+        "openai_legacy" => "/chat/completions",
+        "openai_responses" => "/responses",
+        "anthropic" => "/messages",
+        _ => return .None,
+    }
+    if base.ends_with(suffix) { return .Some(base) }
+    if base.ends_with("/chat/completions") || base.ends_with("/responses") || base.ends_with("/messages") { return .None }
+    if protocol=="anthropic" && !base.ends_with("/v1") { return .Some("$base/v1/messages") }
+    .Some("$base$suffix")
+}
+
+// Validate only the printed form of a LAN address. This never enables a
+// transport. All HTTP requests still cross the original net_allowed_url gate.
+priv fn lan_name10(host:str) -> bool {
+    let parts=host.split(".")
+    if parts.len()!=4 { return false }
+    for part in parts {
+        if part.is_empty() || part.len()>3 || (part.len()>1 && part.starts_with("0")) { return false }
+        for i in 0..part.len() {
+            if !std.text.is_ascii_digit(part.byte(i)) { return false }
+        }
+        if (std.num.parse_u64(part) ?? 256)>255 { return false }
+    }
+    let second=std.num.parse_u64(parts[1]) ?? return false
+    parts[0]=="10" || (parts[0]=="192" && second==168) || (parts[0]=="172" && second>=16 && second<=31)
+}
+
+priv struct Route10 {
+    url:str=""
+    lan:bool=false
+}
+
+// A LAN-only catalogue entry has no usable URL. Pin the exact localhost
+// spelling to a literal IPv4 loopback without invoking a name resolver.
+priv fn route9(c:std.json.DocNode,provider:str,id:str) -> Option<Route10> {
+    let kind=field(c,"type")
+    let proto=field(c,"protocol")
+    let url=field(c,"baseUrl")
+    if !supported9(proto) || !model_name(provider) || !model_name(id) || id.trim()!=id ||
+        (kind=="custom" && reserved9(provider)) ||
+        (kind!="custom" && (kind!="first_party" || !first_party9(provider,proto,url))) ||
+        !only(c, ["type","protocol","baseUrl","apiKey","label","headers"]) { return .None }
+    if c.get("headers") is .Some(headers) && (!headers.is_object() || headers.len()!=0) { return .None }
+    if net_allowed_url(url,true) && endpoint9(url,proto).is_some() { return .Some(Route10 {url}) }
+    if kind!="custom" || !url.starts_with("http://") { return .None }
+    let colon=std.bytes.find_byte(url,7,url.len(),58)
+    if colon==url.len() || colon+1==url.len() || url.byte(colon+1)==48 { return .None }
+    let host=url[7..colon].clone()
+    if host!="localhost" && !lan_name10(host) { return .None }
+    let suffix=url[colon..url.len()]
+    let local="http://127.0.0.1$suffix"
+    if !net_allowed_url(local) || endpoint9(local,proto).is_none() { return .None }
+    if host!="localhost" { return .Some(Route10 {lan:true}) }
+    if inline9(c)!=.Some(false) { return .None }
+    .Some(Route10 {url:local})
+}
+
+priv fn settings9(record:std.json.DocNode,mut target:Target) -> bool {
+    let purpose=field(record,"purpose")
+    if !purpose.is_empty() && purpose!="generation" { return false }
+    let opts=record.get("runtimeOptions") ?? return true
+    if !only(opts,["contextLimit","reasoningEffort"]) { return false }
+    if opts.get("contextLimit") is .Some(limit) {
+        let n=limit.as_u64() ?? return false
+        if n==0 || n>1_000_000_000 { return false }
+        target.limit9=n
+    }
+    if opts.get("reasoningEffort") is .Some(level) {
+        let effort=level.as_str() ?? return false
+        if target.protocol9=="anthropic" || !one6(["none","minimal","low","medium","high","xhigh","max"],effort) { return false }
+        target.effort9=effort.clone()
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct ModelRow9 {
+    id:str
+    model:str
+    provider:str
+    protocol:str
+    selected:bool
+}
+
+// Local inventory never opens the vault. Do not print headers or endpoints.
+priv struct InventoryItem10 {
+    row:ModelRow9
+    blocked:str=""
+}
+
+// Read only metadata paths for display. The selected service still goes
+// through ref9, including duplicate/extra slot and UUID validation.
+priv fn inventory_slots10(root:std.json.DocNode) -> Set<str> {
+    let slots=Set.new<str>()
+    let meta=root.get("\u{24}xiaokCredentials") ?? return slots
+    let rows=meta.get("entries") ?? return slots
+    if !rows.is_array() || rows.len()>256 { return slots }
+    let it=rows.elems()
+    loop {
+        let .Some(r)=it.next(rows) else { break }
+        if ref_path9(r) is .Some(path) { let _=slots.insert(path) }
+    }
+    slots
+}
+
+priv fn bound_loopback10(url:str,bound:bool) -> bool {
+    bound && url.starts_with("http://127.0.0.1:")
+}
+
+priv fn inventory9() -> Option<Vec<InventoryItem10>> needs { HostIO,std.sys.Env } {
+    let file=std.path.join(base6(),"config.json")
+    let buf=profile_bytes10(file) ?? return .None
+    defer buf.truncate_zeroize(0)
+    let d=std.json.Doc.parse_bytes_with(buf,std.json.ParseOptions {max_depth:64,surrogates:.Reject}) ?? return .None
+    let root=d.root()
+    if !unique_keys(root) { return .None }
+    let v=root.get("schemaVersion") ?? return .None
+    let models=root.get("models") ?? return .None
+    if !models.is_object() || models.len()>4096 { return .None }
+    let out:Vec<InventoryItem10>=[]
+    if v.as_u64()==.Some(1) {
+        let t=legacy9(root,models) ?? return .None
+        let row=ModelRow9 {id:field(root,"defaultModel"),provider:t.provider.clone(),model:t.model.clone(),
+            protocol:t.protocol9.clone(),selected:true}
+        out.push(InventoryItem10 {row})
+        return .Some(out)
+    }
+    if v.as_u64()!=.Some(2) { return .None }
+    let providers=root.get("providers") ?? return .None
+    let slots=inventory_slots10(root)
+    let it=models.fields()
+    loop {
+        let .Some(f)=it.next(models) else { break }
+        let id=f.key_str()
+        let model=field(f.value,"model")
+        let provider=field(f.value,"provider")
+        let .Some(p)=providers.get(provider) else { continue }
+        let protocol=field(p,"protocol")
+        if !model_name(model) { continue }
+        let .Some(route)=route9(p,provider,id) else { continue }
+        let candidate=Target {url:field(p,"baseUrl"),protocol9:protocol.clone(),model:model.clone()}
+        if !settings9(f.value,mut candidate) { continue }
+        let selected=id==field(root,"defaultModelId") && provider==field(root,"defaultProvider")
+        let slot:Vec<str>=["providers",provider.clone(),"apiKey"]
+        let blocked=if route.lan { "lan_http" }
+            else if bound_loopback10(route.url,slots.contains(std.json.encode(slot))) { "loopback_http_credential" }
+            else { "" }
+        let row=ModelRow9 {id:id.clone(),provider,model,protocol,selected}
+        out.push(InventoryItem10 {row,blocked})
+    }
+    .Some(out)
+}
+
+priv fn models9(args:Vec<str>) -> u8 needs { HostIO,std.sys.Env,std.sys.Stdio } fails {std.sys.IoError} {
+    if args==["models"] || args==["models","list"] || args==["models","list","--json"] {
+        let .Some(items)=inventory9() else { std.sys.Stdio.eprintln("无法读取模型清单，请检查配置和文件权限。");return 2 }
+        if args.len()==3 {
+            let rows:Vec<str>=[]
+            for item in items {
+                let encoded=std.json.encode(item.row)
+                if !item.blocked.is_empty() {
+                    // Keep the existing public JSON shape for all runnable models.
+                    let prefix=encoded[0..encoded.len()-1]
+                    rows.push("$prefix,\"blockedReason\":${std.json.encode(item.blocked)}}")
+                } else { rows.push(encoded) }
+            }
+            std.sys.Stdio.write_out("[${std.text.join(rows,",")}]\n")?
+            return 0
+        }
+        for item in items {
+            let row=item.row
+            let star=if row.selected {"*"} else {" "}
+            let note=if item.blocked=="lan_http" { " · 局域网 HTTP 已停用，请使用 HTTPS" }
+                else if item.blocked=="loopback_http_credential" { " · 回环 HTTP 无法使用已保存的密钥，请使用 HTTPS" }
+                else { "" }
+            std.sys.Stdio.write_out("$star ${row.id} · ${row.model} · ${row.provider} · ${row.protocol}$note\n")?
+        }
+        return 0
+    }
+    if args.len()>=2 && args[1]=="check" {
+        let check=Options { agent:true }
+        let json=false
+        let interactive=false
+        let i:u64=2
+        while i<args.len() {
+            let key=args[i]
+            i+=1
+            if key=="--interactive" && !interactive && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) {
+                interactive=true
+                continue
+            }
+            if key=="--json" && !json { json=true;continue }
+            if key=="--allow-tailnet-http" && !check.tailnet { check.tailnet=true;continue }
+            if (key=="-m" || key=="--model") && i<args.len() && check.model.is_empty() && model_name(args[i]) {
+                check.model=args[i].clone()
+                i+=1
+                continue
+            }
+            std.sys.Stdio.eprintln("无效的模型检查参数。")
+            return 2
+        }
+        let token=std.bytes.Bytes.new()
+        defer token.truncate_zeroize(0)
+        let issue = Selection9.Invalid
+        if selected_target9(check, mut issue) is .Some(t) {
+            let status=credential_status9(mut t,interactive,mut token)
+            if status!=1 { std.sys.Stdio.eprintln(failure9(status,interactive));return 2 }
+            let ready= !token.is_empty()
+            if json {
+                std.sys.Stdio.write_out("{\"model\":${std.json.encode(t.model)},\"protocol\":${std.json.encode(t.protocol9)},\"credentialReady\":$ready,\"contextLimit\":${t.limit9}}\n")?
+            } else {
+                let label=if ready {"凭据就绪"} else {"无凭据连接"}
+                std.sys.Stdio.write_out("${t.model} · ${t.protocol9} · $label · 未发送请求\n")?
+            }
+            return 0
+        }
+        std.sys.Stdio.eprintln(selection_error9(issue))
+        return 2
+    }
+    std.sys.Stdio.eprintln("用法 xiaok models list [--json] 或 models check [-m ID] [--json] [--interactive] [--allow-tailnet-http]")
+    2
+}

@@ -1,0 +1,58 @@
+namespace fastcli
+
+// A separate local screen before session_open. No network, worker, scheduler,
+// credential store, command runner or journal service enters this function.
+priv fn locked10(a:AgentOptions,t:Target) -> bool
+    needs { HostIO, std.sys.Stdio } fails { std.sys.IoError } {
+    if !tailnet_url(t.url) || !net_allowed_url(t.url,true) || t.inline9 || !t.ref9.is_empty() ||
+        !t.store9.is_empty() || t.profile9.is_empty() { return false }
+    let hint="内网 HTTP 尚未发送任何内容。仅信任该免密服务时，直接键入 /allow-tailnet-http。"
+    std.sys.Stdio.write_out("小 K · ${t.model}   离线   /help   /exit\n$hint\n")?
+    let history:Vec<str>=[]
+    loop {
+        let e=editor(true)
+        edit_draw(e.line)?
+        let key=keys(mut e,history,false)?
+        if key is .Close { return false }
+        if !(key is .Submit) { continue }
+        let cmd=e.line.text.trim()
+        if one6(["/exit","/quit","exit"],cmd) { return false }
+        if cmd=="/help" { std.sys.Stdio.write_out("离线可用  /models  /tools  /plugins  /statusline  /exit\n$hint\n")?; continue }
+        if cmd=="/models" || cmd=="/model" { let _=list_models8(t,false)?; continue }
+        if cmd=="/tools" || cmd=="/tools all" {
+            std.sys.Stdio.write_out(describe_tools10(a.full,cmd=="/tools all",a.mode=="plan" || t.plan9,Registry7 {}))?
+            continue
+        }
+        if cmd=="/plugins" {
+            std.sys.Stdio.write_out("离线未加载插件  []\n")?
+            continue
+        }
+        if cmd=="/statusline" { std.sys.Stdio.write_out("离线 · ${status8(View8 {},a,t)}\n")?;continue }
+        if cmd!="/allow-tailnet-http" || e.line.indirect || e.line.text!=cmd || HostIO.prompt_ready()!=1 {
+            std.sys.Stdio.write_out("$hint\n")?
+            continue
+        }
+        let authority=t.url.split("/")[2].clone()
+        std.sys.Stdio.write_out("将以 HTTP 明文发送对话、历史与工具结果至 $authority · ${t.model}。不使用已保存的密钥。\n")?
+        if HostIO.prompt_ready()!=1 { return false }
+        std.sys.Stdio.write_out("1 允许连接，仅本次会话 · 其他键保持离线\n")?
+        let choice=HostIO.key(-1)
+        if choice== -1 { return false }
+        if choice==49 && HostIO.direct_key()==1 && HostIO.key(60)== -2 && HostIO.prompt_ready()==1 { return true }
+        if choice==27 {
+            let clear=false
+            if edit_escape(mut clear)==306 { let _=edit_paste() }
+        }
+        let _=HostIO.prompt_ready()
+        std.sys.Stdio.write_out("保持离线，未发送。\n")?
+    }
+}
+
+priv fn rechecked10(o:Options,shown:Target) -> Option<Target> needs { HostIO, std.sys.Env } {
+    let t=default_target(o) ?? return .None
+    if !o.tailnet || !tailnet_url(t.url) || !net_allowed_url(t.url,true) || !t.ref9.is_empty() ||
+       t.inline9 || !t.store9.is_empty() || t.profile9!=shown.profile9 || t.root9!=shown.root9 ||
+       t.url!=shown.url || t.model!=shown.model || t.provider!=shown.provider ||
+       t.protocol9!=shown.protocol9 || !current_profile9(t) { return .None }
+    .Some(t)
+}

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync, execFile } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -72,6 +73,22 @@ const installed = join(dir, 'node_modules', 'xiaokcode');
 const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'));
 assert.equal(manifest.overrides, undefined, 'consumer artifact must not depend on development overrides');
 assert.deepEqual(manifest.bundleDependencies, ['nodejieba']);
+assert.deepEqual(manifest.bin, {xiaok: 'native/entry.exe', 'xiaok-classic': 'dist/index.js'});
+const nativeDir = join(installed, 'native');
+const entry = join(nativeDir, 'entry.exe');
+const release = JSON.parse(readFileSync(join(nativeDir, 'artifacts.json'), 'utf8'));
+assert.equal(release.version, manifest.version);
+const platformImage = release.artifacts[process.platform + '-' + process.arch];
+assert.equal(createHash('sha256').update(readFileSync(entry)).digest('hex'), platformImage?.sha256 ?? release.compatSHA256);
+if (platformImage) {
+  const clean = { PATH: '', HOME: dir, USERPROFILE: dir, SystemRoot: process.env.SystemRoot, TMPDIR: dir, TEMP: dir, TMP: dir };
+  assert.equal(execFileSync(entry, ['--version'], {cwd: dir, encoding:'utf8', env: clean, timeout: 15000}).trim(), manifest.version);
+  if (process.platform === 'win32') {
+    const shim = readFileSync(join(dir, 'node_modules', '.bin', 'xiaok.cmd'), 'utf8');
+    assert.match(shim, /native[\\/]entry\.exe/i);
+    assert.doesNotMatch(shim, /\bnode(?:\.exe)?[" ]/i);
+  }
+}
 assert.equal(execFileSync(process.execPath, [join(installed, 'dist', 'index.js'), '--version'], {
   cwd: dir, encoding: 'utf8', timeout: 60_000,
 }).trim(), manifest.version);

@@ -370,3 +370,6 @@ desktop/electron/context-continuity/service.ts
 desktop/electron/context-continuity/store.ts
 desktop/tests/main/default-dispatch-store-sdk.test.ts
 tests/commands/yzj-serve-shutdown.test.ts
+# Unmodified third-party licensing data. Preserve upstream texts in full.
+native/blood/payload/licenses/THIRD-PARTY-NOTICES.md
+native/blood/payload/licenses/libgit2.txt

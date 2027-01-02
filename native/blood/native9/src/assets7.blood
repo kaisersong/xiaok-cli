@@ -1,0 +1,92 @@
+namespace fastcli
+
+@derive(std.Json)
+priv struct Asset7 {
+    kind:str
+    relativePath:str
+    origin:str
+    digest:str
+    size:u64
+}
+
+priv fn inventory7(root:str,skill:str,kind:str,mut files:Vec<Asset7>) -> bool needs {Links7} {
+    let buf=std.bytes.Bytes.zeroed(131072)
+    let data=buf.slice_mut(0,131072)
+    let dir=if skill.is_empty() {root} else {std.path.join(root,skill)}
+    let count=Links7.assets(dir,kind,mut data)
+    if count<0 { return false }
+    buf.truncate(count.to_u64())
+    let lines=buf.to_str() ?? return false
+    let sorted=lines.split("\n")
+    sorted.sort()
+    for row in sorted {
+        if row.is_empty() { continue }
+        let parts=row.split("\t")
+        if parts.len()!=3 || !lower_hex7(parts[0],64) || !relative7(parts[2]) { return false }
+        let size=std.num.parse_u64(parts[1]) ?? return false
+        if size==0 || size>1048576 || files.len()>=512 { return false }
+        let rel="$kind/${parts[2]}"
+        let origin=if skill.is_empty() {rel} else {std.path.join(skill,rel)}
+        files.push(Asset7 {kind:kind.clone(),relativePath:parts[2].clone(),origin,digest:parts[0].clone(),size})
+    }
+    true
+}
+
+priv fn index_assets7(root:str,folder:str,single:bool) -> Option<Vec<Asset7>> needs {Links7} {
+    let files:Vec<Asset7>=[]
+    for kind in ["assets","scripts","references"] {
+        let before=files.len()
+        if !inventory7(root,folder,kind,mut files) { return .None }
+        // Existing single-skill plugins keep their references at the root.
+        if single && kind=="references" && before==files.len() && !inventory7(root,"",kind,mut files) { return .None }
+    }
+    .Some(files)
+}
+
+priv fn asset_list7(doc:ExtensionText7,kind:str) -> str {
+    let items:Vec<str>=[]
+    for f in doc.files {
+        if f.kind==kind {
+            items.push("{\"relativePath\":${std.json.encode(f.relativePath)},\"size\":${f.size}}")
+        }
+    }
+    items.sort()
+    "[${std.text.join(items,",")}]"
+}
+
+priv fn fetch_asset7(p:Plugin7,d:ExtensionText7,kind:str,path:str,used:u64) -> Option<str> needs {HostIO} {
+    if !relative7(path) { return .None }
+    for f in d.files {
+        if f.kind!=kind || f.relativePath!=path || !relative7(f.origin) { continue }
+        let entry="{\"relativePath\":${std.json.encode(path)},\"size\":${f.size},"
+        if used+f.size>60000 { return .Some("$entry\"truncated\":true}") }
+        let body=text_read7(std.path.join(p.root,f.origin),1048576) ?? return .None
+        if body.len()!=f.size || digest7(body)!=f.digest || !safe_text(body,true) { return .None }
+        return .Some("$entry\"content\":${std.json.encode(body)}}")
+    }
+    .None
+}
+
+priv fn assets7(db:Registry7,n:std.json.DocNode) -> ToolResult needs {HostIO,Resource6,Links7} {
+    let name=field(n,"skillName")
+    let kind=field(n,"kind")
+    for p in db.plugins {
+        for d in p.documents {
+            if d.kind!="skills" || d.name!=name { continue }
+            if !current_plugin7(p) { return res6_error("插件停用或内容已变更。") }
+            let prefix="{\"skillName\":\"$name\",\"kind\":\"$kind\","
+            if n.get("paths").is_none() { return res6_ok("$prefix\"manifest\":${asset_list7(d,kind)}}") }
+            let paths=strings7(n,"paths",128) ?? return ToolResult {}
+            let output:Vec<str>=[]
+            let used:u64=0
+            for path in paths {
+                let item=fetch_asset7(p,d,kind,path,used) ?? return res6_error("资源未登记或校验失败。")
+                used+=item.len()
+                if used>65000 { return res6_error("资源清单过长，请减少请求路径。") }
+                output.push(item)
+            }
+            return res6_ok("$prefix\"files\":[${std.text.join(output,",")}]}")
+        }
+    }
+    res6_assets(n)
+}

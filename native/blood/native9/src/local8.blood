@@ -1,0 +1,126 @@
+namespace fastcli
+
+priv const GIT_SCOPE8:str="Git 检查范围仅含可访问路径，跳过隐藏及敏感文件。"
+
+priv fn scoped_git8(cmd:str) -> bool {
+    git_command8(cmd) && (cmd.starts_with("git diff") || cmd.starts_with("git status") || cmd=="git ls-files")
+}
+
+priv fn git_call8(c:Call) -> bool {
+    if c.name!="bash" { return false }
+    let doc=strict(c.arguments) ?? return false
+    scoped_git8(field(doc.root(),"command"))
+}
+
+priv fn git_command8(cmd:str) -> bool {
+    one6(["git status","git status --short","git status -s","git diff","git diff --stat","git diff --check",
+        "git diff --cached","git diff --cached --stat","git diff --cached --check","git diff --staged",
+        "git diff --staged --stat","git log --oneline","git branch","git rev-parse --is-inside-work-tree",
+        "git rev-parse --show-toplevel","git ls-files"],cmd)
+}
+
+priv fn new_git8(c:Call) -> bool {
+    if c.name!="bash" { return false }
+    let doc=strict(c.arguments) ?? return false
+    let cmd=field(doc.root(),"command")
+    cmd.starts_with("git diff --c") || cmd.starts_with("git diff --staged")
+}
+
+priv fn local_call8(cmd:str) -> Call {
+    Call { name:"bash",id:"local-user",arguments:"{\"command\":${std.json.encode(cmd)},\"max_chars\":65536}" }
+}
+
+priv fn local_simple8(c:Call,cmd:str) -> bool {
+    if git_command8(cmd) || shell6_literal(c) || cmd=="ls" { return true }
+    // No variable evaluation, redirection, backslash, globbing or expansion.
+    if !cmd.starts_with("printf ") && !cmd.starts_with("echo ") { return false }
+    for i in 0..cmd.len() {
+        let b=cmd.byte(i)
+        if !std.text.is_ascii_alnum(b) && b!=32 && b!=37 && b!=39 && b!=45 && b!=46 && b!=95 { return false }
+    }
+    true
+}
+
+// User input never enters the model, transcript, history or permission cache.
+// Even a previously allowed agent action cannot authorize this path.
+priv fn direct_shell8(cmd:str,direct:bool,a:AgentOptions,requestSource:str)
+    needs { ProjectTools, Shell6, HostIO, std.sys.Stdio, std.sys.FsSys, std.sys.Env }
+    fails { std.sys.IoError } {
+    if requestSource!="user" || !direct || !safe_text(cmd,false) || cmd.starts_with("/") ||
+        cmd.is_empty() || Shell6.approval(-1,"","")!=1 {
+        std.sys.Stdio.eprintln("本地命令请直接键入 !命令。")
+        return
+    }
+    let c=local_call8(cmd)
+    let verdict=verdict6(c)
+    if a.dry || a.mode=="plan" || verdict==0 || !shell6_valid(c) ||
+        (cmd.starts_with("git ") && !git_command8(cmd)) {
+        std.sys.Stdio.eprintln("已拒绝本地命令。")
+        return
+    }
+    let ticket=""
+    if is_test8(c) {
+        let preparation=""
+        ticket=test_identity8(c,mut preparation)
+        if ticket.is_empty() { std.sys.Stdio.eprintln("已拒绝。${unavailable9(c,preparation)}"); return }
+    }
+    if verdict!=2 || !local_simple8(c,cmd) {
+        HostIO.busy(3)
+        let choice=try { choose6(c,c.arguments,true,ticket)? } catch { _ => { std.sys.Stdio.eprintln("审批已中断。");5 } }
+        HostIO.busy(0)
+        let exact=exact8(c,requestSource,ticket)
+        if choice!=1 || verdict6(c)!=verdict || HostIO.signal()!=0 ||
+            Shell6.approval(1,"direct-user",exact)!=1 || Shell6.approval(6,"direct-user",exact)!=1 {
+            std.sys.Stdio.eprintln("已拒绝本地命令。")
+            return
+        }
+    }
+    if verdict6(c)!=verdict { std.sys.Stdio.eprintln("已拒绝，策略已变化。"); return }
+    HostIO.busy(2)
+    let result=execute_shell8(c,requestSource,ticket)
+    HostIO.busy(0)
+    if scoped_git8(cmd) { std.sys.Stdio.write_out("$GIT_SCOPE8\n")? }
+    let output=if result.text.is_empty() && result.ok { "已完成。" } else { result.text.clone() }
+    std.sys.Stdio.write_out("$output\n")?
+}
+
+priv fn review8(option:str,requestSource:str,blocked:bool) -> u8
+    needs { Shell6, HostIO, std.sys.Stdio, std.sys.FsSys, std.sys.Env }
+    fails { std.sys.IoError } {
+    if requestSource!="user" || blocked || !one6(["","--patch","--staged","--unstaged"],option) {
+        std.sys.Stdio.eprintln("已拒绝。用法 xiaok review [--patch | --staged | --unstaged]")
+        return 2
+    }
+    let lines:Vec<str>=[]
+    let cmds:Vec<str>=if option=="--staged" { ["git diff --cached"] }
+        else if option=="--unstaged" { ["git diff"] }
+        else if option=="--patch" { ["git diff --cached","git diff"] }
+        else { ["git status --short","git diff --cached --stat","git diff --stat"] }
+    for cmd in cmds {
+        let c=local_call8(cmd)
+        if !git_command8(cmd) || verdict6(c)!=2 {
+            std.sys.Stdio.eprintln("已拒绝读取 Git 更改，请核对项目权限。")
+            return 2
+        }
+        HostIO.busy(2)
+        let result=execute_shell8(c,requestSource,"")
+        HostIO.busy(0)
+        if !result.ok {
+            std.sys.Stdio.eprintln("无法读取 Git 工作区。${safe_result(result.text)}")
+            return 1
+        }
+        if result.text.trim().is_empty() { lines.push("无") }
+        else { lines.push(result.text.trim_end().clone()) }
+        if option.is_empty() && lines[0]=="无" {
+            std.sys.Stdio.write_out("$GIT_SCOPE8\n可访问路径中没有待评审改动。\n")?
+            return 0
+        }
+    }
+    std.sys.Stdio.write_out("$GIT_SCOPE8\n")?
+    if option.is_empty() {
+        std.sys.Stdio.write_out("当前改动概览\n\n状态\n${lines[0]}\n\n暂存改动\n${lines[1]}\n\n未暂存改动\n${lines[2]}\n")?
+    } else if lines.len()==2 {
+        std.sys.Stdio.write_out("暂存改动\n${lines[0]}\n\n未暂存改动\n${lines[1]}\n")?
+    } else { std.sys.Stdio.write_out("${lines[0]}\n")? }
+    0
+}

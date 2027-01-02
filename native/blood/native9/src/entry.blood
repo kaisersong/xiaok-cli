@@ -1,0 +1,8 @@
+namespace fastcli.agent
+pub fn main() -> u8
+    needs { std.sys.Stdio, std.sys.FsSys, std.sys.Env, std.sys.Clock, std.sys.Random }
+    fails { std.sys.IoError } {
+    provide { fastcli.Links7, fastcli.Network, fastcli.HostIO, fastcli.SessionIO, fastcli.ProjectTools, fastcli.Crew6, fastcli.State6, fastcli.Resource6, fastcli.Shell6 } {
+        fastcli.run_agent_cli()?
+    }
+}

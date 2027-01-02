@@ -1,0 +1,254 @@
+namespace fastcli
+
+extern service HostIO {
+    fn unseal9(id:[u8], sealed:[u8], aad:[u8], interactive:i32, mut data:[u8]) -> i32 = "xk_unseal9"
+    fn setup(tty: i32) -> i32 = "xk_setup"
+    fn restore() = "xk_restore"
+    fn key(wait_ms: i32) -> i32 = "xk_key"
+    fn monotonic_ms() -> u64 = "xk_monotonic8"
+    fn direct_key() -> i32 = "xk_direct_key8"
+    fn screen(op:i32) -> i32 = "xk_screen8"
+    fn columns() -> i32 = "xk_columns"
+    fn busy(active: i32) = "xk_busy"
+    fn signal() -> i32 = "xk_signal"
+    fn policy_read(path: [u8], mut buf: [u8]) -> i32 = "xk_policy_read"
+    fn prompt_ready() -> i32 = "xk_prompt_ready"
+    fn private_read(path: [u8], mut buf: [u8]) -> i32 = "xk_private_read"
+}
+
+priv struct Options {
+    agent: bool = false
+    tailnet: bool = false
+    port: u64 = 0
+    model: str = ""
+    prompt: str = ""
+    timeout_ms: u64 = 240_000
+    json: bool = false
+    stream: bool = false
+}
+
+priv struct Choice {
+    id: str
+    name: str
+}
+
+priv struct Target {
+    provider: str = "custom"
+    protocol9:str = "openai_legacy"
+    root9:str = ""
+    ref9:str = ""
+    inline9:bool = false
+    store9:str = ""
+    slot9:str = ""
+    profile9:str = ""
+    effort9:str = ""
+    limit9:u64 = 0
+    plan9:bool = false
+    url: str
+    choices: Vec<Choice> = []
+    model: str
+}
+
+priv fn model_name(s: str) -> bool {
+    !s.trim().is_empty() && s.len() <= 256 && !s.starts_with("-") && safe_text(s, false)
+}
+
+priv fn options(args: Vec<str>) -> Option<Options> {
+    let o = Options {}
+    let start: u64 = if !args.is_empty() && args[0] == "chat" { 1 } else { 0 }
+    let timeout_set = false
+    loop (i: u64 = start) {
+        if i == args.len() { break }
+        if args[i] == "--json" && !o.json { o.json = true; continue(i+1) }
+        if args[i] == "--stream" && !o.stream { o.stream = true; continue(i+1) }
+        if i+1 >= args.len() { return .None }
+        let v = args[i+1]
+        if v.trim().is_empty() { return .None }
+        match args[i] {
+            "--model" | "-m" => {
+                if !o.model.is_empty() || !model_name(v) { return .None }
+                o.model = v.clone()
+            },
+            "--port" => {
+                if o.port != 0 { return .None }
+                o.port = std.num.parse_u64(v) ?? 0
+                if o.port == 0 || o.port > 65535 { return .None }
+            },
+            "-p" | "--print" => {
+                if !o.prompt.is_empty() || v.len() > 65_536 { return .None }
+                o.prompt = v.clone()
+            },
+            "--timeout-ms" => {
+                if timeout_set { return .None }
+                timeout_set = true
+                o.timeout_ms = std.num.parse_u64(v) ?? 0
+                if o.timeout_ms < 100 || o.timeout_ms > 900_000 { return .None }
+            },
+            _ => return .None,
+        }
+        continue(i+2)
+    }
+    if o.json && o.stream { return .None }
+    if o.json && o.prompt.is_empty() { return .None }
+    if o.port != 0 && o.model.is_empty() { return .None }
+    .Some(o)
+}
+
+priv fn private_bytes(path: str, capacity:u64=1_048_576) -> Option<std.bytes.Bytes> needs { HostIO } {
+    let buf = std.bytes.Bytes.zeroed(capacity)
+    let view = buf.slice_mut(0, capacity)
+    let n = HostIO.private_read(path, mut view)
+    if n <= 0 { buf.truncate_zeroize(0); return .None }
+    buf.truncate(n.to_u64())
+    .Some(buf)
+}
+
+priv fn only(obj: std.json.DocNode, names: Vec<str>) -> bool {
+    if !obj.is_object() { return false }
+    let it = obj.fields()
+    loop {
+        let .Some(f) = it.next(obj) else { break }
+        if !names.contains(f.key_str()) { return false }
+    }
+    true
+}
+
+priv fn resolve_model(t: Target, requested: str) -> Option<str> {
+    if !model_name(requested) { return .None }
+    if t.choices.is_empty() { return .Some(requested.clone()) }
+    for item in t.choices {
+        if item.id == requested { return .Some(item.name.clone()) }
+    }
+    .None
+}
+
+priv fn credential(c: std.json.DocNode, mut token: std.bytes.Bytes) -> bool {
+    let v = c.get("apiKey") ?? return true
+    let key = v.as_str_bytes() ?? return false
+    if key.len() > 16_384 { return false }
+    for i in 0..key.len() {
+        if key[i] <= 32 || key[i] >= 127 { return false }
+    }
+    token.push_bytes(key)
+    true
+}
+
+priv fn inline9(c:std.json.DocNode) -> Option<bool> {
+    let key=c.get("apiKey") ?? return .Some(false)
+    let bytes=key.as_str_bytes() ?? return .None
+    .Some(bytes.len()>0)
+}
+
+@derive(Copy)
+priv enum Selection9 { Invalid, PrivateHttp, ReferencedHttp, LanHttp, LoopbackCredential }
+
+priv fn selection_error9(issue: Selection9) -> str {
+    match issue {
+        .PrivateHttp => "已读取模型配置。内网 HTTP 会明文传输对话和工具结果，本次未发送。仅当服务可信且免密时，请在原命令中加 --allow-tailnet-http。",
+        .ReferencedHttp => "已读取模型配置。内网 HTTP 是明文连接，不能使用已保存的密钥，本次未发送。请改用 HTTPS，或通过 xiaok --help 查看可信内网的免密用法。",
+        .LoopbackCredential => "此模型已绑定密钥，回环 HTTP 无法使用已保存的密钥，本次未发送。请使用 HTTPS，或用 -m 选择其它模型。",
+        .LanHttp => "已读取模型配置。局域网 HTTP 可能泄露对话和工具结果，本次未发送。请使用 HTTPS 或选择其他模型。",
+        .Invalid => "无法解析模型配置。用 xiaok models list 查看模型，核对协议、地址和访问权限，或用 -m 选择其他模型。"
+    }
+}
+
+priv fn default_target(o: Options) -> Option<Target> needs { HostIO, std.sys.Env } {
+    let issue = Selection9.Invalid
+    selected_target9(o, mut issue)
+}
+
+// Return only a fixed error category on failure, with no second profile read.
+priv fn selected_target9(o: Options, mut issue: Selection9) -> Option<Target> needs { HostIO, std.sys.Env } {
+    issue = .Invalid
+    if o.port != 0 {
+        return .Some(Target { url: "http://127.0.0.1:${o.port}/v1/chat/completions", model: o.model.clone() })
+    }
+    let base = config_dir10() ?? ""
+    if base.is_empty() {
+        let home = profile_home10() ?? return .None
+        base = std.path.join(home, ".xiaok")
+    }
+    let raw = profile_bytes10(std.path.join(base, "config.json")) ?? return .None
+    defer raw.truncate_zeroize(0)
+    let doc = std.json.Doc.parse_bytes_with(raw, std.json.ParseOptions {
+        max_depth: 64, surrogates: .Reject
+    }) ?? return .None
+    if !unique_keys(doc.root()) { return .None }
+    let root = doc.root()
+    let models = root.get("models") ?? return .None
+    let version = root.get("schemaVersion") ?? return .None
+    let config = if version.as_u64() == .Some(1) {
+        let t=legacy9(root,models) ?? return .None
+        let c=models.get(field(root,"defaultModel")) ?? return .None
+        t.inline9=inline9(c) ?? return .None
+        t.ref9=ref9(root,t.slot9) ?? return .None
+        if !t.ref9.is_empty() && c.get("apiKey").is_some() { return .None }
+        t.root9=base.clone()
+        t.profile9=std.enc.hex_str(std.crypto.sha256(raw))
+        t
+    } else {
+        if version.as_u64() != .Some(2) { return .None }
+        let explicit = o.agent && !o.model.is_empty()
+        let id = if explicit { o.model.clone() } else { field(root,"defaultModelId") }
+        let model_record = models.get(id) ?? return .None
+        let provider = if explicit { field(model_record,"provider") } else { field(root,"defaultProvider") }
+        if id.is_empty() || provider.is_empty() { return .None }
+        let chosen = models.get(id) ?? return .None
+        if field(chosen,"provider") != provider { return .None }
+        let providers = root.get("providers") ?? return .None
+        let c = providers.get(provider) ?? return .None
+        let proto=field(c,"protocol")
+        let route=route9(c,provider,id) ?? return .None
+        if route.lan { issue=Selection9.LanHttp; return .None }
+        let base_url=route.url.clone()
+        let choices: Vec<Choice> = []
+        let it = models.fields()
+        loop {
+            let .Some(f) = it.next(models) else { break }
+            let name = field(f.value,"model")
+            if field(f.value,"provider") == provider && model_name(name) && model_name(f.key_str()) &&
+                f.key_str().trim()==f.key_str() {
+                choices.push(Choice { id: f.key_str(), name })
+            }
+        }
+        if choices.is_empty() { return .None }
+        let direct=inline9(c) ?? return .None
+        let key_path:Vec<str>=["providers",provider.clone(),"apiKey"]
+        let slot=std.json.encode(key_path)
+        let ref=ref9(root,slot) ?? return .None
+        if !ref.is_empty() && c.get("apiKey").is_some() { return .None }
+        if bound_loopback10(base_url,!ref.is_empty()) { issue=Selection9.LoopbackCredential; return .None }
+        let result=Target {provider,url:base_url,choices,model:field(chosen,"model"),protocol9:proto,
+            ref9:ref,inline9:direct,slot9:slot,root9:base.clone(),profile9:std.enc.hex_str(std.crypto.sha256(raw))}
+        if !settings9(chosen,mut result) { return .None }
+        result
+    }
+    if !o.model.is_empty() && !(version.as_u64()==.Some(1) && o.model==field(root,"defaultModel")) {
+        config.model = resolve_model(config, o.model) ?? return .None
+    }
+    if !model_name(config.model) { return .None }
+    if !net_allowed_url(config.url, o.tailnet && !config.inline9) {
+        if !o.tailnet && !config.inline9 && tailnet_url(config.url) && net_allowed_url(config.url,true) &&
+            endpoint9(config.url,config.protocol9).is_some() {
+            issue = if config.ref9.is_empty() { Selection9.PrivateHttp } else { Selection9.ReferencedHttp }
+        }
+        return .None
+    }
+    if o.tailnet && (!tailnet_url(config.url) || config.inline9) { return .None }
+    if config.url.starts_with("https://") {
+        if !config.inline9 && config.ref9.is_empty() { return .None }
+        for k in ["HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","http_proxy","https_proxy","all_proxy",
+                  "CURL_CA_BUNDLE","SSL_CERT_FILE","SSL_CERT_DIR","NODE_EXTRA_CA_CERTS",
+                  "NODE_TLS_REJECT_UNAUTHORIZED","OPENSSL_CONF","SSLKEYLOGFILE"] {
+            if !(std.sys.Env.var(k) ?? "").is_empty() { return .None }
+        }
+    }
+    if !config.ref9.is_empty() && !config.url.starts_with("https://") {
+        // --allow-tailnet-http opts in only to a credential-free route.
+        if !o.tailnet { return .None }
+        config.ref9=""
+    }
+    config.plan9=field(root,"defaultMode")=="plan"
+    config.url=endpoint9(config.url,config.protocol9) ?? return .None
+    .Some(config)
+}

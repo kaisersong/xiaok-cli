@@ -1,0 +1,103 @@
+namespace fastcli
+
+extern service Network {
+    fn start(url: [u8], token: [u8], body: [u8], timeout_ms: u64, messages:i32) -> i32 = "xk_net_start"
+    fn read(tty: i32) -> i32 = "xk_net_read"
+    fn chunk(mut data: [u8]) -> u64 = "xk_net_chunk"
+    fn status() -> i32 = "xk_net_status"
+    fn sse() -> i32 = "xk_net_sse"
+    fn framed9() -> i32 = "xk_net_framed9"
+    fn end() = "xk_net_end"
+    fn close() = "xk_net_close"
+}
+
+// A single configured, unauthenticated CGNAT IPv4 endpoint may be enabled
+// explicitly. Reject alternate IPv4 spellings, DNS, and implicit ports.
+priv fn tailnet_url(url: str) -> bool {
+    if !url.starts_with("http://100.") { return false }
+    let end = std.bytes.find_byte(url, 7, url.len(), 58)
+    if end == url.len() { return false }
+    let host = url[7..end].clone()
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    for i in 0..4 {
+        let part = parts[i]
+        if part.len() > 3 || (part.len() > 1 && part.starts_with("0")) { return false }
+        for j in 0..part.len() {
+            if !std.text.is_ascii_digit(part.byte(j)) { return false }
+        }
+        let n = std.num.parse_u64(part) ?? return false
+        if n > 255 || (i == 1 && (n < 64 || n > 127)) { return false }
+    }
+    true
+}
+
+priv fn net_allowed_url(url: str, tailnet: bool = false) -> bool {
+    let tls = url.starts_with("https://")
+    if !tls && !url.starts_with("http://127.0.0.1:") && !(tailnet && tailnet_url(url)) { return false }
+    let start: u64 = if tls { 8 } else { 7 }
+    let slash = std.bytes.find_byte(url, start, url.len(), 47)
+    let colon = std.bytes.find_byte(url, start, slash, 58)
+    if colon == start || colon-start > 253 { return false }
+    let host = url[start..colon].clone()
+    for label in host.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            let c = label.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != 45 { return false }
+        }
+    }
+    if colon < slash {
+        if slash-colon > 6 || colon+1 == slash { return false }
+        for i in colon+1..slash {
+            if !std.text.is_ascii_digit(url.byte(i)) { return false }
+        }
+        let port = std.num.parse_u64(url[colon+1..slash]) ?? 0
+        if port < 1 || port > 65535 { return false }
+    }
+    let path = url[slash..url.len()]
+    if path.contains("//") || path.contains("/./") || path.ends_with("/.") || path.contains("..") { return false }
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != 47 && c != 45 && c != 95 && c != 46 && c != 126 { return false }
+    }
+    true
+}
+
+// No bytes are sent until net_read(). A successful start must be paired with net_end().
+pub fn net_start(url: str, token: [u8], body: str, timeout_ms: u64, tailnet: bool = false, protocol:str="openai_legacy") -> bool needs { Network } {
+    if timeout_ms == 0 || timeout_ms > 900_000 || body.len() > 33_554_432 ||
+        url.len() + token.len() + 256 > 65_536 || !net_allowed_url(url, tailnet && token.len() == 0) { return false }
+    for i in 0..token.len() {
+        let b = token[i]
+        if b <= 32 || b >= 127 { return false }
+    }
+    let address = std.bytes.Bytes.new()
+    address.push_str(url)
+    address.push_byte(0)
+    Network.start(address, token, body, timeout_ms,if protocol=="anthropic" {1} else {0}) == 1
+}
+
+// Positive length, 0 EOF, -1 transport failure, -2 interrupted, -3 timed out.
+pub fn net_read() -> i32 needs { Network } { Network.read(0) }
+
+// A quiet socket still yields to the line editor every 25 ms.
+priv fn net_tick() -> i32 needs { Network } { Network.read(1) }
+
+pub fn net_chunk() -> std.bytes.Bytes needs { Network } {
+    let empty: Vec<u8> = []
+    let n = Network.chunk(mut empty)
+    let out = std.bytes.Bytes.zeroed(n)
+    if n > 0 {
+        let view = out.slice_mut(0, n)
+        let _ = Network.chunk(mut view)
+    }
+    out
+}
+
+pub fn net_status() -> i32 needs { Network } { Network.status() }
+pub fn net_sse() -> bool needs { Network } { Network.sse() != 0 }
+
+priv fn net_framed9() -> bool needs { Network } { Network.framed9()==1 }
+pub fn net_end() needs { Network } { Network.end() }
+pub fn net_close() needs { Network } { Network.close() }
