@@ -98,7 +98,6 @@ export async function packCli({ output = root, npmCli = process.env.npm_execpath
     delete manifest.devDependencies;
     manifest.scripts = { postinstall: manifest.scripts.postinstall };
     manifest.bundleDependencies = ['nodejieba'];
-    await writeFile(join(scratch, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
     if (manifest.name === 'xiaokcode') {
       const blood = join(root, 'native', 'blood');
       const payload = join(scratch, 'native');
@@ -111,6 +110,7 @@ export async function packCli({ output = root, npmCli = process.env.npm_execpath
       manifest.bin = { xiaok: 'native/entry.exe', 'xiaok-classic': 'dist/index.js' };
       manifest.scripts.preinstall = 'node native/select.cjs';
     }
+    await writeFile(join(scratch, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
     await bundleNativeSource({ root, stage: scratch, npmCli });
     await mkdir(resolve(output), { recursive: true });
     const result = JSON.parse(npm(npmCli, ['pack', '--ignore-scripts', '--json', '--pack-destination', resolve(output)], scratch));

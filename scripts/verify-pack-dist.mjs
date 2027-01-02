@@ -67,7 +67,24 @@ try {
   for (const r of REQUIRED_STRINGS) if (!b.has(r.file) || !readFileSync(join(packed, r.file), 'utf8').includes(r.text)) failures.push(`dist/${r.file} 缺少「${r.text}」（${r.why}）`);
   for (const r of FORBIDDEN) if (b.has(r.file) && readFileSync(join(packed, r.file), 'utf8').includes(r.text)) failures.push(`dist/${r.file} 仍含「${r.text}」（${r.why}）`);
   const want = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8')).version;
-  const got = JSON.parse(readFileSync(join(pkg, 'package', 'package.json'), 'utf8')).version;
+  const manifest = JSON.parse(readFileSync(join(pkg, 'package', 'package.json'), 'utf8'));
+  const got = manifest.version;
+  const blood = join(src, 'native', 'blood');
+  const payload = join(blood, 'payload');
+  if (existsSync(join(payload, 'artifacts.json'))) {
+    if (manifest.bin?.xiaok !== 'native/entry.exe' || manifest.bin?.['xiaok-classic'] !== 'dist/index.js'
+        || manifest.scripts?.preinstall !== 'node native/select.cjs') failures.push('缺少原生入口、兼容入口或安装脚本');
+    const expected = new Map(walk(payload).map(f => [f, join(payload, f)]));
+    expected.set('entry.exe', join(blood, 'compat.cjs'));
+    expected.set('select.cjs', join(blood, 'select.cjs'));
+    const installed = join(pkg, 'package', 'native');
+    const present = new Set(existsSync(installed) ? walk(installed) : []);
+    for (const [file, source] of expected) {
+      if (!present.has(file) || sha(source) !== sha(join(installed, file))) failures.push(`缺失或内容不同：native/${file}`);
+    }
+    for (const file of present) if (!expected.has(file)) failures.push(`包内多出：native/${file}`);
+    console.log(`原生入口和资源 ${present.size}/${expected.size} 个，逐文件核对`);
+  }
   if (want !== got) failures.push(`版本不一致：源码 ${want}，包内 ${got}`);
   console.log(`检查对象：${tgz}\n对照提交：${sha1}\n重建文件 ${a.size} 个，包内 dist 文件 ${b.size} 个，版本 ${got}`);
 } catch (error) {

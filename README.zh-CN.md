@@ -136,12 +136,12 @@ CLI 记忆区分 `user`、`feedback`、`project`、`reference`。Desktop 还提�
 ### npm 安装
 
 ```bash
-npm install -g xiaokcode
-xiaok login
+npm install -g --allow-scripts=xiaokcode xiaokcode
+xiaok-classic login
 xiaok
 ```
 
-npm 包名是 `xiaokcode`，命令是 `xiaok`。使用 `xiaok update` 更新。
+2.1.0 在 Apple Silicon 和 Windows x64、ARM64 上默认用 Blood 运行 `xiaok`。原生入口默认精简、零插件，启动无需 Node 或 Python。可以读取已有模型配置。旧会话、完整插件、登录和更新请用 `xiaok-classic`，例如 `xiaok-classic update`。Windows 原生构建需显式开启并逐条审批。其他平台和禁用安装脚本时，`xiaok` 仍走经典版。npm 安装和经典版需要 Node。下文经典版专用示例请使用 `xiaok-classic`。
 
 > **npm ≥ 11.16 用户**：npm 默认拦截依赖包的 install/postinstall 脚本。若安装时出现 `install scripts not yet covered by allowScripts` 警告，请改用：
 >
@@ -149,7 +149,7 @@ npm 包名是 `xiaokcode`，命令是 `xiaok`。使用 `xiaok update` 更新。
 > npm install -g --include=optional --allow-scripts=xiaokcode,node-pty,nodejieba,onnxruntime-node,@yunzhijia/cli xiaokcode
 > ```
 >
-> `onnxruntime-node` 的脚本用于放置本地 embedding 推理所需的原生二进制，`nodejieba` 用于中文分词。脚本被拦截时 CLI 仍可正常启动，但这两项能力会静默降级（embedding 关闭、中文按整段索引）。上述命令同时允许 CLI 安装检查、`node-pty` 与 SQLite 的安装脚本，仅对本次全局安装生效。若需持久配置，请把需要的包名合并到已有名单，不要覆盖其他条目。`xiaok login` 提供 provider 选择、隐藏 key 输入和可选实时验证；首次交互式聊天没有配置 provider 时，也可进入同一引导。
+> `onnxruntime-node` 的脚本用于放置本地 embedding 推理所需的原生二进制，`nodejieba` 用于中文分词。脚本被拦截时 CLI 仍可正常启动，但这两项能力会静默降级（embedding 关闭、中文按整段索引）。上述命令同时允许 CLI 安装检查、`node-pty` 与 SQLite 的安装脚本，仅对本次全局安装生效。若需持久配置，请把需要的包名合并到已有名单，不要覆盖其他条目。`xiaok-classic login` 提供 provider 选择、隐藏 key 输入和可选实时验证；首次交互式聊天没有配置 provider 时，也可进入同一引导。
 
 #### 内置云之家 CLI
 

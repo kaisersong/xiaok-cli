@@ -137,12 +137,12 @@ The CLI can ask about material delegation choices when interactive input is avai
 ### Install from npm
 
 ```bash
-npm install -g xiaokcode
-xiaok login
+npm install -g --allow-scripts=xiaokcode xiaokcode
+xiaok-classic login
 xiaok
 ```
 
-The package is `xiaokcode`; the command is `xiaok`. Update with `xiaok update`.
+In 2.1.0, `xiaok` runs Blood by default on Apple Silicon and Windows x64 and ARM64. The native CLI reads existing model settings, starts without Node or Python, and loads no plugins by default. Use `xiaok-classic` for legacy sessions, full plugins, login and updates, including `xiaok-classic update`. Native Windows builds require opt-in and approval for each command. On other platforms or with install scripts disabled, `xiaok` uses the classic CLI. npm installation and the classic CLI require Node. Use `xiaok-classic` in classic-only examples below.
 
 > **npm >= 11.16 users:** npm blocks dependency install/postinstall scripts by default. If you see a warning like `install scripts not yet covered by allowScripts`, install with:
 >
@@ -150,7 +150,7 @@ The package is `xiaokcode`; the command is `xiaok`. Update with `xiaok update`.
 > npm install -g --include=optional --allow-scripts=xiaokcode,node-pty,nodejieba,onnxruntime-node,@yunzhijia/cli xiaokcode
 > ```
 >
-> The `onnxruntime-node` script places the native binaries required for local embedding inference; `nodejieba` provides Chinese word segmentation. When the scripts are blocked the CLI still starts, but those capabilities degrade silently (embeddings off, Chinese text indexed as whole segments). The example also allows the CLI health check, `node-pty` and SQLite install scripts. For persistent policy, merge the required package names into your existing allowlist; do not overwrite unrelated entries. `xiaok login` offers provider selection and hidden key input, with optional live verification. If no provider is configured, interactive chat can offer the same setup flow.
+> The `onnxruntime-node` script places the native binaries required for local embedding inference; `nodejieba` provides Chinese word segmentation. When the scripts are blocked the CLI still starts, but those capabilities degrade silently (embeddings off, Chinese text indexed as whole segments). The example also allows the CLI health check, `node-pty` and SQLite install scripts. For persistent policy, merge the required package names into your existing allowlist; do not overwrite unrelated entries. `xiaok-classic login` offers provider selection and hidden key input, with optional live verification. If no provider is configured, interactive chat can offer the same setup flow.
 
 #### Built-in Yunzhijia CLI
 
