@@ -1,0 +1,193 @@
+namespace fastcli
+
+priv fn file_uri7(path:str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = "file://"
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if std.text.is_ascii_alnum(b) || b==45 || b==46 || b==47 || b==95 || b==126 {
+            out.push(path[i..i+1])
+        } else {
+            let high = b.to_u64()/16
+            let low = b.to_u64()%16
+            out.push("%")
+            out.push(hex[high..high+1])
+            out.push(hex[low..low+1])
+        }
+    }
+    out
+}
+
+priv fn lang7(ext:str) -> str {
+    match ext {
+        "c" => "c", "cc" | "h" | "hpp" | "cxx" | "hh" => "cpp", "m" => "objective-c",
+        "mm" => "objective-cpp", "js" => "javascript", "jsx" => "javascriptreact", "py" => "python",
+        "ts" => "typescript", "tsx" => "typescriptreact", "rs" => "rust", "cs" => "csharp",
+        _ => ext.clone(),
+    }
+}
+
+// Public line and column are one-based. A column is a UTF-16 offset, not a
+// UTF-8 byte or terminal cell. A split surrogate pair is never a valid offset.
+priv fn position7(text:str,line:u64,column:u64) -> bool {
+    if line==0 || column==0 || line>text.len()+1 || column>text.len()+1 { return false }
+    let pos:u64 = 0
+    for _ in 1..line {
+        let next = text.find_from("\n",pos) ?? return false
+        pos=next+1
+    }
+    let end = text.find_from("\n",pos) ?? text.len()
+    let at:u64 = 1
+    for c in text[pos..end].chars() {
+        if at==column { return true }
+        at+=if c>65535 {2} else {1}
+        if at>column { return false }
+    }
+    at==column
+}
+
+priv fn lsp_open7(s:Service7,uri:str,language:str,content:str,opened:i32,root:str) -> bool needs {Links7} {
+    let document = std.json.encode(content)
+    if opened==2 {
+        let version = Links7.begin(500)
+        if version<=0 { return false }
+        return notify7("textDocument/didChange","{\"textDocument\":{\"uri\":\"$uri\",\"version\":$version},\"contentChanges\":[{\"text\":$document}]}",true)
+    }
+    let params = "{\"processId\":null,\"clientInfo\":$CLIENT7,\"rootUri\":\"$root\",\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-16\"]},\"textDocument\":{\"hover\":{\"contentFormat\":[\"plaintext\",\"markdown\"]},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true}}}}"
+    let raw = rpc7("initialize",params,true,s.startup) ?? return false
+    let doc = strict(raw) ?? return false
+    let caps = doc.root().get("capabilities") ?? return false
+    if !caps.is_object() || tool_value(caps,"positionEncoding","utf-16")!="utf-16" || !notify7("initialized","{}",true) { return false }
+    notify7("textDocument/didOpen","{\"textDocument\":{\"uri\":\"$uri\",\"languageId\":\"$language\",\"version\":1,\"text\":$document}}",true)
+}
+
+priv fn location7(loc:std.json.DocNode,uri:str,path:str,dir:str,files:Vec<Header7>) -> Option<str> {
+    let origin = tool_value(loc,"uri",field(loc,"targetUri"))
+    let target=""
+    if origin==uri { target=path.clone() }
+    else {
+        for header in files {
+            if origin==file_uri7(std.path.join(dir,header.path)) { target=header.path.clone();break }
+        }
+    }
+    if target.is_empty() { return .None }
+    let range = if loc.get("range") is .Some(r) {r} else {loc.get("targetSelectionRange") ?? return .None}
+    let start=range.get("start") ?? return .None
+    let line=tool_number(start,"line",99999999)
+    let column=tool_number(start,"character",99999999)
+    if line>1048576 || column>1048576 { return .None }
+    .Some("$target:${line+1}:${column+1}")
+}
+
+priv fn symbols7(items:std.json.DocNode,uri:str,depth:u64,mut lines:Vec<str>) -> bool {
+    if depth>16 || !items.is_array() { return false }
+    let it=items.elems()
+    loop {
+        let .Some(item)=it.next(items) else { break }
+        let name=field(item,"name")
+        if name.is_empty() || !safe_text(name,false) || name.len()>1024 || lines.len()>512 { return false }
+        let loc=if item.get("location") is .Some(v) {v} else {item}
+        if loc.get("uri").is_some() && field(loc,"uri")!=uri { return false }
+        let range=loc.get("range") ?? return false
+        let start=range.get("start") ?? return false
+        let line=tool_number(start,"line",99999999)
+        if line>1048576 { return false }
+        let names:Vec<str>=["symbol","file","module","namespace","package","class","method","property",
+            "field","constructor","enum","interface","function","variable","constant"]
+        let index=tool_number(item,"kind",0)
+        let kind=if index<names.len() {names[index]} else {"symbol"}
+        lines.push("$name [$kind] line ${line+1}")
+        if item.get("children") is .Some(children) && !symbols7(children,uri,depth+1,mut lines) { return false }
+    }
+    true
+}
+
+priv fn lsp_answer7(op:str,result:std.json.DocNode,path:str,uri:str,dir:str,files:Vec<Header7>) -> Option<str> {
+    let lines:Vec<str>=[]
+    if op=="hover" {
+        if result.is_null() { return .Some("无悬停信息") }
+        let content=result.get("contents") ?? return .None
+        if content.is_array() {
+            let it=content.elems()
+            loop {
+                let .Some(n)=it.next(content) else { break }
+                lines.push(n.as_str() ?? field(n,"value"))
+            }
+        } else { lines.push(content.as_str() ?? field(content,"value")) }
+        return .Some(std.text.join(lines,"\n"))
+    }
+    if op=="documentSymbol" {
+        if !result.is_null() && !symbols7(result,uri,0,mut lines) { return .None }
+        if lines.is_empty() { return .Some("无符号信息") }
+        return .Some(std.text.join(lines,"\n"))
+    }
+    if result.is_array() {
+        let it=result.elems()
+        loop {
+            let .Some(item)=it.next(result) else { break }
+            if lines.len()>1024 { return .None }
+            lines.push(location7(item,uri,path,dir,files) ?? return .None)
+        }
+    } else if !result.is_null() { lines.push(location7(result,uri,path,dir,files) ?? return .None) }
+    let refs=op=="findReferences"
+    if lines.is_empty() { return .Some(if refs {"未找到引用"} else {"未找到定义"}) }
+    let summary=if refs {"找到 ${lines.len()} 个引用:\n"} else {""}
+    .Some("$summary${std.text.join(lines,"\n")}")
+}
+
+priv fn lsp_query7(s:Service7,n:std.json.DocNode,ext:str) -> Option<str>
+    needs {Links7,ProjectTools,Shell6,HostIO,std.sys.Env,std.sys.FsSys} {
+    let path=field(n,"file_path")
+    if !relative7(path) { return .None }
+    let file=tool_file(path) ?? return .None
+    if !file.exists { return .None }
+    let files:Vec<Header7>=[]
+    if s.name=="clangd" { files=headers7(path,file.text) ?? return .None }
+    let scope=path.clone()
+    for h in files { scope.push("\n${h.path}\n${digest7(h.content)}") }
+    let opened=start_service7(s,scope)
+    if opened==0 { return .None }
+    let dir=mirror7("","") ?? return .None
+    if opened==1 {
+        for h in files { if (mirror7(h.path,h.content) ?? return .None)!=dir { return .None } }
+    }
+    let uri=file_uri7(std.path.join(dir,path))
+    let op=field(n,"operation")
+    let method=match op {
+        "goToDefinition" => "definition", "findReferences" => "references",
+        "hover" => "hover", "documentSymbol" => "documentSymbol", _ => return .None,
+    }
+    let params="{\"textDocument\":{\"uri\":\"$uri\"}"
+    if op!="documentSymbol" {
+        let line=tool_number(n,"line",1)
+        let col=tool_number(n,"character",1)
+        if !position7(file.text,line,col) { return .None }
+        params.push(",\"position\":{\"line\":${line-1},\"character\":${col-1}}")
+    }
+    if op=="findReferences" { params.push(",\"context\":{\"includeDeclaration\":true}") }
+    params.push("}")
+    if !lsp_open7(s,uri,lang7(ext),file.text,opened,file_uri7(dir)) { return .None }
+    let raw=rpc7("textDocument/$method",params,true,s.call) ?? return .None
+    let doc=strict(raw) ?? return .None
+    lsp_answer7(op,doc.root(),path,uri,dir,files)
+}
+
+priv fn language_tool7(db:Registry7,n:std.json.DocNode) -> ToolResult
+    needs {Links7,HostIO,ProjectTools,Shell6,Resource6,std.sys.Env,std.sys.FsSys} {
+    let path=field(n,"file_path")
+    let parts=path.split(".")
+    let ext=std.text.ascii_lower_str(parts.pop() ?? "")
+    for p in db.plugins {
+        if !p.enabled { continue }
+        for s in p.services {
+            if s.kind!="lsp" || !s.extensions.contains(ext) { continue }
+            if !current_plugin7(p) { return res6_error("语言服务安装内容已变更，请重新核对和安装。") }
+            let .Some(output)=lsp_query7(s,n,ext) else {
+                Links7.close()
+                return res6_error("语言服务响应失败，请检查文件位置、服务配置和超时。")
+            }
+            return res6_ok(output)
+        }
+    }
+    res6_lsp(n)
+}

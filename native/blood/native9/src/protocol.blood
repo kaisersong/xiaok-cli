@@ -1,0 +1,364 @@
+namespace fastcli
+
+// Decode each SSE payload only when its terminating blank line arrives.
+priv const EVENT_LIMIT: u64 = 1_048_576
+
+priv fn unique_keys(n: std.json.DocNode) -> bool {
+    if n.is_object() {
+        let keys = Set.new<str>()
+        let it = n.fields()
+        loop {
+            let .Some(f) = it.next(n) else { break }
+            if !keys.insert(f.key_str()) || !unique_keys(f.value) { return false }
+        }
+    } else if n.is_array() {
+        let it = n.elems()
+        loop {
+            let .Some(v) = it.next(n) else { break }
+            if !unique_keys(v) { return false }
+        }
+    }
+    true
+}
+
+priv fn strict(raw: str) -> Option<std.json.Doc> {
+    let doc = std.json.Doc.parse_with(raw, std.json.ParseOptions {
+        max_depth: 64, surrogates: .Reject
+    }) ?? return .None
+    if !unique_keys(doc.root()) { return .None }
+    .Some(doc)
+}
+
+priv fn field(n: std.json.DocNode, key: str) -> str {
+    let v = n.get(key) ?? return ""
+    v.as_str() ?? ""
+}
+
+priv fn safe_text(s: str, multiline: bool) -> bool {
+    for c in s.chars() {
+        let n: u32 = c
+        if multiline && (n == 9 || n == 10) { continue }
+        if std.text.is_term_hazard(n) { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct Call {
+    id: str = ""
+    name: str = ""
+    arguments: str = ""
+}
+
+@derive(Copy, std.Json)
+priv struct Usage {
+    inputTokens: u64 = 0
+    outputTokens: u64 = 0
+}
+
+priv struct Reply {
+    protocol9:str = "openai_legacy"
+    frame9:Frame9 = Frame9 {}
+    reasoning: str = ""
+    text: str = ""
+    calls: Vec<Call> = []
+    usage: Usage = Usage {}
+    waiting8: bool = false
+    has_input8: bool = false
+    has_output8: bool = false
+    finished: bool = false
+    done: bool = false
+    call_bytes: u64 = 0
+}
+
+@derive(Copy)
+priv enum Problem { Change9, BadStream, TooLarge, Incomplete, Filtered, Service, Transport, Status(i32), Cancel, Timeout }
+
+priv fn update_call(mut r: Reply, item: std.json.DocNode) fails { Problem } {
+    let idx = item.get("index") ?? fail .BadStream
+    let i = idx.as_u64() ?? fail .BadStream
+    if i >= 64 { fail .TooLarge }
+    if i >= r.calls.len() { r.calls.reserve(i+1-r.calls.len()) }
+    for _ in r.calls.len()..(i+1) { r.calls.push(Call {}) }
+    if item.get("type") is .Some(t) && t.as_str() != .Some("function") { fail .BadStream }
+    if item.get("id") is .Some(v) && !v.is_null() {
+        let id = v.as_str() ?? fail .BadStream
+        if id.len() > 256 || !safe_text(id, false) { fail .BadStream }
+        if !id.is_empty() {
+            if !r.calls[i].id.is_empty() && r.calls[i].id != id { fail .BadStream }
+            r.calls[i].id = id.clone()
+        }
+    }
+    let func = item.get("function") ?? fail .BadStream
+    if !func.is_object() { fail .BadStream }
+    if func.get("name") is .Some(n) && !n.is_null() {
+        let name = n.as_str() ?? fail .BadStream
+        if !safe_text(name, false) || r.calls[i].name.len() + name.len() > 256 { fail .BadStream }
+        r.calls[i].name.push(name)
+    }
+    if func.get("arguments") is .Some(a) && !a.is_null() {
+        let part = a.as_str() ?? fail .BadStream
+        r.call_bytes += part.len()
+        if r.call_bytes > EVENT_LIMIT { fail .TooLarge }
+        r.calls[i].arguments.push(part)
+    }
+}
+
+priv fn validate_calls(calls: Vec<Call>) fails { Problem } {
+    if calls.is_empty() { fail .BadStream }
+    let ids = Set.new<str>()
+    for c in calls {
+        if c.id.is_empty() || c.name.is_empty() || !ids.insert(c.id.clone()) { fail .BadStream }
+        let args = strict(c.arguments) ?? fail .BadStream
+        if !args.root().is_object() { fail .BadStream }
+    }
+}
+
+priv fn fold(mut r: Reply, data: str, stream: bool)
+    needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if data.trim() == "[DONE]" {
+        if !r.finished { fail .Incomplete }
+        // Later split usage frames may not invalidate the last reported sum.
+        if r.frame9.legacy_total is .Some(total) && total!=r.usage.inputTokens+r.usage.outputTokens {
+            fail .BadStream
+        }
+        r.done = true
+        return
+    }
+    let doc = strict(data) ?? fail .BadStream
+    let root = doc.root()
+    if root.get("error").is_some() { fail .Service }
+    let choices = root.get("choices") ?? fail .BadStream
+    if !choices.is_array() { fail .BadStream }
+    if root.get("usage") is .Some(u) && !u.is_null() {
+        usage9(mut r,root)?
+        if choices.len() == 0 { return }
+    }
+    if r.finished || choices.len() != 1 { fail .BadStream }
+    let choice = choices.at(0) ?? fail .BadStream
+    if choice.get("index") is .Some(v) && v.as_u64() != .Some(0) { fail .BadStream }
+    let d = choice.get("delta") ?? fail .BadStream
+    if !d.is_object() || d.get("function_call").is_some() { fail .BadStream }
+    if d.get("role") is .Some(role) && role.as_str() != .Some("assistant") { fail .BadStream }
+    if d.get("tool_calls") is .Some(calls) && !calls.is_null() {
+        if !calls.is_array() { fail .BadStream }
+        let it = calls.elems()
+        loop {
+            let .Some(c) = it.next(calls) else { break }
+            update_call(mut r, c)?
+        }
+    }
+    // DeepSeek may require the reasoning of a tool request in its next
+    // message. It never appears in the terminal or the print result.
+    if d.get("reasoning_content") is .Some(part) && !part.is_null() {
+        let text = part.as_str() ?? fail .BadStream
+        if r.reasoning.len()+text.len() > EVENT_LIMIT { fail .TooLarge }
+        r.reasoning.push(text)
+    }
+    if d.get("content") is .Some(v) && !v.is_null() {
+        let s = v.as_str() ?? fail .BadStream
+        if !safe_text(s, true) { fail .BadStream }
+        if r.text.len() + s.len() > 8_388_608 { fail .TooLarge }
+        r.text.push(s)
+        if stream && !s.is_empty() {
+            clear_wait8(mut r)?
+            std.sys.Stdio.write_out_no_sigpipe(s)?
+        }
+    }
+    if choice.get("finish_reason") is .Some(reason) && !reason.is_null() {
+        match field(choice, "finish_reason") {
+            "stop" => if !r.calls.is_empty() || r.text.trim().is_empty() { fail .BadStream },
+            "tool_calls" => validate_calls(r.calls)?,
+            "length" => fail .Incomplete,
+            "content_filter" => fail .Filtered,
+            _ => fail .BadStream,
+        }
+        r.finished = true
+    }
+}
+
+priv struct Sse {
+    event:str = ""
+    line: std.bytes.Bytes
+    data: str = ""
+    has_data: bool = false
+    first: bool = true
+    cr: bool = false
+    comment9: bool = false
+    size: u64 = 0
+}
+
+priv fn line_end(mut s: Sse, mut r: Reply, stream: bool)
+    needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let line = s.line.to_str() ?? fail .BadStream
+    s.line.clear()
+    if s.first && line.starts_with("\u{feff}") { line = line[3..line.len()].clone() }
+    s.first = false
+    if line.is_empty() {
+        if s.has_data { event9(mut r,s.event,s.data,stream)? }
+        s.event=""
+        s.has_data = false
+        s.data = ""
+        s.size = 0
+        return
+    }
+    if line.starts_with("event:") {
+        let tag=line[6..line.len()].trim()
+        if tag=="error" { fail .Service }
+        if tag.len()>128 || (!s.event.is_empty() && s.event!=tag) { fail .BadStream }
+        s.event=tag.clone()
+    }
+    if line == "data" || line.starts_with("data:") {
+        if s.has_data { s.data.push("\n") }
+        s.has_data = true
+        let start: u64 = if line.starts_with("data: ") { 6 } else { 5 }
+        if line.len() > start { s.data.push(line[start..line.len()]) }
+    }
+}
+
+priv fn feed(mut s: Sse, mut r: Reply, chunk: std.bytes.Bytes, stream: bool)
+    needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    for i in 0..chunk.len() {
+        let b = chunk.byte(i)
+        if s.cr && b == 10 { s.cr = false; continue }
+        s.cr = b == 13
+        s.size += 1
+        if s.size > EVENT_LIMIT { fail .TooLarge }
+        if r.done {
+            // Even the suffix in the *same* buffer belongs to this response.
+            // Ignore whitespace and SSE comment lines only, including CRLF.
+            if b==10 || s.cr { s.comment9=false;s.size=0 }
+            else if s.size==1 && b==58 { s.comment9=true }
+            else if !s.comment9 && b!=32 && b!=9 { fail .BadStream }
+            continue
+        }
+        if b == 10 || s.cr {
+            line_end(mut s, mut r, stream)?
+        } else {
+            s.line.push_byte(b)
+        }
+    }
+}
+
+priv fn transport_check(code: i32) fails { Problem } {
+    if code == -2 { fail .Cancel }
+    if code == -3 { fail .Timeout }
+    if code < 0 { fail .Transport }
+}
+
+// Reserve a second row only while a draft is being edited. Restore the
+// answer cursor before writing the next piece of model text.
+priv fn hide_draft(mut e: Editor) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if e.shown {
+        std.sys.Stdio.write_out("\x1b8\x1b[1B\r\x1b[2K\x1b8")?
+        e.shown = false
+    }
+}
+
+priv fn show_draft(mut e: Editor) needs { HostIO, std.sys.Stdio } fails { std.sys.IoError } {
+    if !e.shown {
+        std.sys.Stdio.write_out("\x1bD\x1b[A\x1b7\x1b[B")?
+        e.shown = true
+    }
+    if e.queued && e.line.text.is_empty() { edit_draw(e.queue8)? }
+    else { edit_draw(e.line)? }
+    e.width = HostIO.columns()
+}
+
+priv fn draft_keys(mut e: Editor, history: Vec<str>)
+    needs { HostIO, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let dirty = e.shown && e.width != HostIO.columns()
+    for _ in 0..256 {
+        match keys(mut e, history, true)? {
+            .Idle => break,
+            .Cycle | .Pages => continue,
+            .Wait => dirty = true,
+            .Cancel => { hide_draft(mut e)?; fail .Cancel },
+            .Close => { e.closed = true; hide_draft(mut e)?; fail .Cancel },
+            .Submit => {
+                e.queued=true
+                e.queue8=e.line.clone()
+                e.line=EditLine {}
+                e.undo8=Revisions8 {}
+                e.cut8=""
+                e.draft=EditLine {}
+                e.index=history.len()
+                dirty=true
+            },
+        }
+    }
+    if dirty { show_draft(mut e)? }
+}
+
+priv fn clear_wait8(mut r:Reply) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !r.waiting8 { return }
+    r.waiting8=false
+    std.sys.Stdio.write_out_no_sigpipe("\r\x1b[2K")?
+}
+
+priv fn show_wait8(mut r:Reply, e:Editor, seconds:u64)
+    needs { HostIO, std.sys.Stdio } fails { std.sys.IoError } {
+    let width=HostIO.columns()
+    if width<18 { clear_wait8(mut r)?; return }
+    let key=if e.esc8 { "Esc" } else { "Ctrl+C" }
+    let suffix=if width>=34 { " · $key 取消" } else { "" }
+    std.sys.Stdio.write_out_no_sigpipe("\r\x1b[2K等待模型 ${seconds}s$suffix")?
+    r.waiting8=true
+}
+
+priv fn request9(target:Target, token: [u8], body: str, ms: u64, stream: bool, mut e: Editor, history: Vec<str>, tailnet: bool = false) -> Reply
+    needs { HostIO, Network, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let wire=project_wire9(target,body) ?? fail .BadStream
+    if (token.len()>0 && target.profile9.is_empty()) || !current_profile9(target) { fail .Change9 }
+    if target.url.starts_with("https://") && token.len()==0 { fail .Transport }
+    if !net_start(target.url,token,wire,ms,tailnet,target.protocol9) { fail .Transport }
+    defer net_end()
+    let r=Reply {protocol9:target.protocol9.clone()}
+    try { receive8(mut r,stream,mut e,history)? } catch {
+        issue => { clear_wait8(mut r)?; fail issue },
+    }
+    clear_wait8(mut r)?
+    r
+}
+
+priv fn receive8(mut r:Reply, stream:bool, mut e:Editor, history:Vec<str>)
+    needs { HostIO, Network, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let s=Sse { line: std.bytes.Bytes.new() }
+    let start=HostIO.monotonic_ms()
+    let shown:u64=0
+    let deadline:u64=0
+    let strict_end=false
+    loop {
+        if r.done && HostIO.monotonic_ms()>=deadline {
+            if strict_end { fail .Incomplete }
+            return
+        }
+        let n = if e.tty || r.done { net_tick() } else { net_read() }
+        if e.tty && (n > 0 || n == -4) { draft_keys(mut e, history)? }
+        if e.tty && stream && !e.shown && r.text.is_empty() {
+            let now=HostIO.monotonic_ms()
+            let elapsed=if now>=start { (now-start)/1000 } else { 0 }
+            if elapsed>shown {
+                shown=elapsed
+                show_wait8(mut r,e,elapsed)?
+            }
+        }
+        if n == -4 { continue }
+        hide_draft(mut e)?
+        transport_check(n)?
+        if net_status() != 200 { fail .Status(net_status()) }
+        if !net_sse() { fail .BadStream }
+        if n == 0 {
+            if r.done { return }
+            fail .Incomplete
+        }
+        feed(mut s, mut r, net_chunk(), stream)?
+        if r.done && deadline==0 {
+            // A pending action requires an unambiguous HTTP end-of-body.
+            // Preserve compatibility with idle unframed text-only servers.
+            strict_end= !r.calls.is_empty() || net_framed9()
+            deadline=HostIO.monotonic_ms()+if strict_end {2000} else {150}
+        }
+        if e.tty && (e.queued || !e.line.text.is_empty()) { show_draft(mut e)? }
+    }
+}

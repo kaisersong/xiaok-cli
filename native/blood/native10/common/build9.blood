@@ -1,0 +1,79 @@
+namespace fastcli
+
+// Only these complete requests can reach a build profile. A malformed build
+// cannot be reconsidered as a generic interactive shell command.
+priv fn candidate9(cmd:str) -> bool {
+    let name=cmd.trim()
+    if name.starts_with("python3") { return true }
+    for word in ["go","make","cargo","bun"] {
+        if name==word { return true }
+        if name.starts_with(word) && !std.text.is_ascii_alnum(name.byte(word.len())) { return true }
+    }
+    false
+}
+
+priv fn operand9(path:str) -> bool {
+    if path.is_empty() || path.len()>512 { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part.len()>255 || part.starts_with(".") || part.starts_with("-") { return false }
+        for i in 0..part.len() {
+            let b=part.byte(i)
+            if !std.text.is_ascii_alnum(b) && b!=45 && b!=95 && b!=46 { return false }
+        }
+    }
+    true
+}
+
+// The selector also fixes the executable, sandbox, cwd semantics and argv
+// layout. Only a safe relative operand can cross into a variable argv slot.
+priv fn build_profile9(cmd:str) -> i32 {
+    if one6(["make","make all","make build","make test","make check"],cmd) { return 10 }
+    if one6(["go build","go test","go build .","go test .","go build ./...","go test ./..."],cmd) { return 11 }
+    if one6(["cargo check","cargo test","cargo build","cargo check --offline","cargo test --offline","cargo build --offline",
+        "cargo check --lib","cargo test --lib","cargo build --lib","cargo check --offline --lib",
+        "cargo test --offline --lib","cargo build --offline --lib"],cmd) { return 12 }
+    if cmd=="bun test" { return 13 }
+    if cmd.starts_with("bun test ") || cmd.starts_with("bun build ") {
+        let parts=cmd.split(" ")
+        if parts.len()!=3 || !operand9(parts[2]) { return 0 }
+        for suffix in [".js",".ts",".mjs",".jsx",".tsx",".cjs",".mts",".cts"] {
+            if parts[2].ends_with(suffix) { return 13 }
+        }
+    }
+    if one6(["python3 -m unittest","python3 -m unittest discover",
+        "python3 -m compileall -q .","python3 -m compileall ."],cmd) { return 14 }
+    let prefix="python3 -m unittest discover -s "
+    if cmd.starts_with(prefix) {
+        let tail=cmd[prefix.len()..cmd.len()].clone().split(" ")
+        if tail.len()==1 && operand9(tail[0]) { return 14 }
+        if tail.len()==3 && tail[1]=="-p" && operand9(tail[0]) && operand9(tail[2]) &&
+            tail[2].ends_with(".py") && !tail[2].contains("/") { return 14 }
+    }
+    0
+}
+
+
+priv fn unavailable9(c:Call,preparation:str) -> str {
+    let doc=strict(c.arguments) ?? return ""
+    let code=build_profile9(field(doc.root(),"command"))
+    if std.os.windows() && preparation=="disabled" {
+        return "未开启 Windows 原生构建。需要时由用户以 --windows-native-build 启动交互终端，逐条确认。免安装 Python WASI 无需开启。"
+    }
+    if preparation == "snapshot" {
+        return "无法准备项目副本。请核对 workdir、项目权限和副本大小限制。"
+    }
+    if std.os.windows() { return "请检查 XIAOK_BUILD_TOOLS 下适用的 .exe、项目权限和 Windows 应用容器。无法隔离时不会执行命令。" }
+    if preparation == "compiler" {
+        if code==11 || code==12 || code==13 {
+            return "无法核验构建工具链。请检查 XIAOK_BUILD_TOOLS 指向的可信目录和可执行文件权限。"
+        }
+        return "无法核验系统工具链。请检查 Apple Command Line Tools。"
+    }
+    if code==11 || code==12 || code==13 {
+        return "无法准备项目副本或工具链。请核对项目权限和 XIAOK_BUILD_TOOLS 指向的可信目录。"
+    }
+    if code==10 || code==14 {
+        return "无法准备项目副本或工具链。请检查项目权限与 Apple Command Line Tools。"
+    }
+    "请检查项目权限、系统 Python 3 和测试相对路径，或使用受支持的构建命令。"
+}

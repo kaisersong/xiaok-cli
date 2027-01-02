@@ -1,0 +1,299 @@
+namespace fastcli
+
+priv fn known_rule_tool6(name: str) -> bool {
+    if name=="mcp" || name.starts_with("mcp__") { return true }
+    match name {
+        "ask_user" | "askuserquestion" | "bash" | "close_agent" | "edit" |
+        "followup_task" | "glob" | "goal_get" | "goal_request_blocked" | "goal_request_complete" |
+        "grep" | "install_skill" | "intent_create" | "intent_salvage" | "intent_stage_artifact" |
+        "intent_step_update" | "interrupt_agent" | "kim_judge_messages" | "kim_model_status" | "list_agents" |
+        "lsp" | "notebook_read" | "notebook_write" | "read" | "reminder_cancel" |
+        "reminder_create" | "reminder_list" | "send_message" | "skill" | "skillfetchassets" |
+        "spawn_agent" | "subagent" | "task_cancel" | "task_create" | "task_list" |
+        "team_create" | "team_delete" | "team_list_messages" | "team_message" | "uninstall_skill" |
+        "validate_skill" | "wait_agent" | "web_fetch" | "web_search" | "write" |
+        "tool_search" | "render_ui" | "ls" => true,
+        _ => false
+    }
+}
+
+// A trailing " *" may also match the exact prefix in a deny or ask rule.
+// Keep this separate from user allow checks. An invalid pattern restricts.
+priv fn restricted6(pattern: str, target: str) -> bool needs { Shell6 } {
+    Shell6.rule(pattern,target) != 0 ||
+        (pattern.ends_with(" *") && Shell6.rule(pattern[0..pattern.len()-2],target) != 0)
+}
+
+// A deny on a narrower file operation also covers tools able to perform
+// that operation indirectly. A compound shell must not bypass segment bans.
+priv fn affected6(name: str, rule: str, n: std.json.DocNode, cwd: str) -> bool needs { Shell6 } {
+    let raw = std.text.ascii_lower_str(rule.trim())
+    if raw.is_empty() || !safe_text(raw,false) { return true }
+    let tool = std.text.ascii_lower_str(name)
+    let open = raw.find("(") ?? raw.len()
+    let colon = raw.find(":") ?? raw.len()
+    let kind = tool.clone()
+    let pattern = raw.clone()
+    if open < colon {
+        if !raw.ends_with(")") { return true }
+        kind = raw[0..open].trim().clone()
+        pattern = raw[open+1..raw.len()-1].trim().clone()
+    } else if colon < raw.len() {
+        kind = raw[0..colon].trim().clone()
+        pattern = raw[colon+1..raw.len()].trim().clone()
+    } else if known_rule_tool6(raw) {
+        // Preserve tool-wide restrictions while still checking a bare filename.
+        kind = raw.clone()
+        pattern = "*"
+    } else if raw.contains(")") { return true }
+    if !known_rule_tool6(kind) { return true }
+    if tool.starts_with("mcp__") {
+        if kind=="mcp" || kind==tool || kind=="bash" { return true }
+        if kind.starts_with("mcp__") { return restricted6(kind,tool) }
+        if raw==kind { return false }
+    }
+    let read = kind == "read" || kind == "ls" || kind == "glob" || kind == "grep" || kind == "notebook_read"
+    let write = kind == "edit" || kind == "write" || kind == "notebook_write"
+    if tool != kind {
+        if tool == "bash" { return true }
+        // Both entry points delegate. A follow-up may also launch a fresh
+        // worker and delivers a message to the target like send_message.
+        if (kind=="spawn_agent" || kind=="subagent") &&
+            (tool=="spawn_agent" || tool=="subagent" || tool=="followup_task") { return true }
+        if (kind=="send_message" || kind=="followup_task") &&
+            (tool=="send_message" || tool=="followup_task") { return true }
+        if read && (tool == "read" || tool == "ls" || tool == "glob" || tool == "grep" ||
+            tool == "notebook_read" || tool == "edit" || tool == "notebook_write" || tool == "lsp" ||
+            tool == "validate_skill" || tool == "skill" || tool == "skillfetchassets" ||
+            tool == "install_skill" || tool == "intent_stage_artifact") { return true }
+        if write && (tool == "write" || tool == "edit" || tool == "notebook_write" ||
+            tool == "render_ui" || tool == "install_skill" || tool == "uninstall_skill") { return true }
+        if kind=="web_fetch" && (tool=="web_search" || (tool=="install_skill" &&
+            field(n,"source").starts_with("https://"))) { return true }
+        if (kind=="skill" || kind=="skillfetchassets") && (tool=="skill" || tool=="skillfetchassets") { return true }
+        if kind != raw { return false }
+        pattern = raw.clone()
+    }
+    if pattern.is_empty() || pattern == "*" { return true }
+    if name=="glob" || name=="ls" || name=="grep" { return true }
+    if name == "bash" {
+        let cmd = std.text.ascii_lower_str(field(n,"command").trim())
+        // A dynamic expression may change both program and operands.
+        for meta in ["\\","'","\"","$$","\x60",";","&","|","<",">","\n","\t","(",")","*","?","[","=","/"] {
+            if cmd.contains(meta) { return true }
+        }
+        let words = cmd.split(" ")
+        let first = words[0]
+        if first == "command" || first == "eval" || first == "env" || first == "exec" ||
+            first == "sh" || first == "bash" || first == "zsh" || first == "xargs" ||
+            first == "nice" || first == "nohup" || first == "time" || cmd.contains("  ") { return true }
+        if pattern.starts_with("@exact:") { return true }
+        return restricted6(pattern,cmd)
+    }
+    if pattern.contains("..") || pattern.contains("//") || pattern.contains("/./") { return true }
+    let path = tool_value(n,"file_path",field(n,"path"))
+    if path.is_empty() || path.contains("..") || path.contains("//") || path.contains("/./") { return true }
+    let normalized = path_rule10(path)
+    pattern = path_rule10(pattern)
+    if normalized.starts_with("./") { normalized = normalized[2..normalized.len()].clone() }
+    let project = path_rule10(cwd)
+    if normalized.starts_with("$project/") { normalized = normalized[project.len()+1..normalized.len()].clone() }
+    if normalized.starts_with("/") || (std.os.windows() && normalized.contains(":")) { return true }
+    restricted6(pattern,normalized) || restricted6(pattern,"$project/$normalized") ||
+        restricted6(pattern,"./$normalized")
+}
+
+// 0 deny, 1 explicit review, 2 no restrictive rule. Legacy configuration
+// is input to the restrictive policy only; project allow is untrusted.
+priv fn rules6(path: str, c: Call, cwd: str) -> i32 needs { Shell6, HostIO } {
+    let bytes = std.bytes.Bytes.zeroed(262144)
+    let view = bytes.slice_mut(0,262144)
+    let count = HostIO.policy_read(path,mut view)
+    if count == 0 { return 2 }
+    if count < 0 { return 0 }
+    let doc = std.json.Doc.parse_bytes_with(view[0..count.to_u64()],std.json.ParseOptions {
+        max_depth: 32, surrogates: .Reject
+    }) ?? return 0
+    let root = doc.root()
+    if !root.is_object() || !unique_keys(root) || root.get("hooks").is_some() { return 0 }
+    let perms = root.get("permissions") ?? return 2
+    if !perms.is_object() { return 0 }
+    let args = strict(c.arguments) ?? return 0
+    for key in ["deny","ask"] {
+        if perms.get(key) is .Some(values) {
+            if !values.is_array() || values.len() > 1024 { return 0 }
+            let it = values.elems()
+            loop {
+                let .Some(v) = it.next(values) else { break }
+                let rule = v.as_str() ?? return 0
+                if affected6(c.name,rule,args.root(),cwd) { return if key == "deny" { 0 } else { 1 } }
+            }
+        }
+    }
+    2
+}
+
+priv fn verdict6(c: Call) -> i32 needs { Shell6, HostIO, std.sys.Env, std.sys.FsSys } {
+    let cwd = std.sys.cwd() ?? return 0
+    let home = profile_home10() ?? return 0
+    if cwd == "/" || path_rule10(cwd)==path_rule10(home) || !absolute10(home) || !safe_text(cwd,false) { return 0 }
+    if std.os.windows() && (cwd.len()<=3 || Shell6.approval(-3,"","")!=1) { return 0 }
+    let directory = config_dir10() ?? std.path.join(home,".xiaok")
+    if !absolute10(directory) { return 0 }
+    let user = rules6(std.path.join(directory,"settings.json"),c,cwd)
+    let project = rules6(std.path.join(std.path.join(cwd,".xiaok"),"settings.json"),c,cwd)
+    if user < project { user } else { project }
+}
+
+priv fn policy6(c: Call) -> bool needs { Shell6, HostIO, std.sys.Env, std.sys.FsSys } {
+    verdict6(c) != 0
+}
+
+// Render only the proposed bytes, never read more file content to build a preview.
+priv fn preview8(c:Call) -> str {
+    if c.name!="edit" && c.name!="write" { return "" }
+    let doc=strict(c.arguments) ?? return ""
+    let n=doc.root()
+    let path=field(n,"file_path")
+    let before=field(n,"old_string")
+    let after=if c.name=="edit" { field(n,"new_string") } else { field(n,"content") }
+    if !safe_text(path,false) || !safe_text(before,true) || !safe_text(after,true) { return "" }
+    let out="拟修改 · $path\n"
+    let shown:u64=0
+    for pair in ["- ","+ "] {
+        let body=if pair=="- " { before } else { after }
+        if body.is_empty() { continue }
+        for line in body.split("\n") {
+            if shown>=24 { out.push("… 其余内容见完整参数。\n"); return out }
+            let value=clipped(line,160).replace("\t","    ")
+            let suffix=if line.len()>value.len() { "…" } else { "" }
+            out.push("$pair$value$suffix\n")
+            shown+=1
+        }
+    }
+    out
+}
+
+priv fn choose6(c: Call, args: str, once: bool, test8:str="") -> i32
+    needs { HostIO, std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    if HostIO.prompt_ready() != 1 { return 5 }
+    let native=std.os.windows() && (test8.starts_with("build9 LPAC+registryRead ") || test8.starts_with("test10 LPAC+registryRead "))
+    let cmd = if native {
+        "仅本次 · 禁网络 · 在副本运行项目和子进程，结束丢弃产物\n临时创建 Windows AppContainer，结束清理。允许读取 Windows 授予 registryRead 的注册表项，仅批准可信代码。\n项目与工具链 $test8\n完整命令及参数"
+    } else if std.os.windows() && !test8.is_empty() {
+        "在临时副本执行项目代码，结束后丢弃产物 · 禁网络 · 仅本次\n项目摘要与工具链 $test8\n完整命令及参数"
+    } else if test8.starts_with("build9 ") {
+        "在临时副本执行项目代码，构建可启动子进程，结束后丢弃产物 · 禁网络 · 仅本次\n项目摘要与工具链 $test8\n完整命令及参数"
+    } else if !test8.is_empty() {
+        "运行项目测试 · 项目只读 · Python -I -B -S · 禁网络与子进程 · 仅本次\n项目与解释器摘要 $test8\n完整命令及参数"
+    } else if git_call8(c) { "$GIT_SCOPE8\n只读 Git 命令及参数" }
+    else if c.name == "bash" { "Shell 将在项目内执行，可能修改文件。完整命令及参数" }
+        else if c.name == "spawn_agent" || c.name == "subagent" { "子任务可能携带对话历史并调用当前模型，仅本次有效。完整参数" }
+        else if c.name==SLIDE7 { "插件将按指定路径生成项目 HTML，文件可能包含脚本。只允许新文件，完整参数" }
+        else if c.name.starts_with("mcp__") { "调用已登记的隔离插件，仅本次有效。将传给插件的完整参数" }
+        else if c.name == "task_create" { "定时调用当前模型，仅发送执行文本。开启 daemon 后关闭会话也会执行。请核对时间、频次和完整参数" }
+        else if c.name == "reminder_create" { "到期只提醒。开启 daemon 后关闭会话也会记录通知。完整参数" }
+        else if c.name == "web_search" { "将搜索词发送给 Bing，完整参数" }
+        else if c.name == "install_skill" || c.name == "uninstall_skill" { "技能的来源或内容可能变化，仅本次有效。完整参数" }
+        else { "完整参数" }
+    std.sys.Stdio.write_out("\n需要权限 · ${c.name}\n${preview8(c)}$cmd\n$args\n")?
+    if c.name == "bash" && test8.is_empty() && !shell6_literal(c) {
+        std.sys.Stdio.write_out("复合与文件命令始终绑定当前项目目录，全局保存也不跨目录复用。\n")?
+    }
+    let choices: Vec<str> = ["1. 允许一次","2. 本次会话始终允许","3. 始终允许（仅此项目）","4. 始终允许（全局）","5. 拒绝"]
+    if !once { std.sys.Stdio.write_out("始终允许仅限同名工具及上述完整参数。\n")? }
+    let index: u64 = 4
+    loop {
+        let out = ""
+        for i in 0..5 {
+            if once && i != 0 && i != 4 { continue }
+            let marker = if i == index { "❯" } else { " " }
+            out.push("$marker ${choices[i]}\n")
+        }
+        out.push("↑↓ 选择，Enter 确认，Esc 拒绝\n")
+        std.sys.Stdio.write_out(out)?
+        let k = HostIO.key(-1)
+        if k == -3 { fail .Cancel }
+        if k == 13 || k == 10 { return (index+1).to_i32() }
+        if k >= 49 && k <= 53 {
+            if once && k != 49 { return 5 }
+            return k-48
+        }
+        if k != 27 { return 5 }
+        let clear = false
+        let key = edit_escape(mut clear)
+        if key == 306 { let _ = edit_paste(); return 5 }
+        if key != 301 && key != 302 { return 5 }
+        if once { index = if index == 4 { 0 } else { 4 } }
+        else if key == 301 { index = (index+4)%5 }
+        else { index = (index+1)%5 }
+    }
+}
+
+// Only private user settings may grant a narrowly parsed literal command.
+// Neither repository settings nor rule prefixes can authorize a shell script.
+priv fn configured6(c: Call) -> bool needs { Shell6, HostIO, std.sys.Env } {
+    if !shell6_literal(c) || Shell6.approval(-3,"","") != 1 { return false }
+    let home = profile_home10() ?? return false
+    let directory = config_dir10() ?? std.path.join(home,".xiaok")
+    let bytes = private_bytes(std.path.join(directory,"settings.json")) ?? return false
+    let doc = std.json.Doc.parse_bytes_with(bytes,std.json.ParseOptions { max_depth: 32, surrogates: .Reject }) ?? return false
+    let perms = doc.root().get("permissions") ?? return false
+    let rules = perms.get("allow") ?? return false
+    if !rules.is_array() || rules.len() > 1024 { return false }
+    let args = strict(c.arguments) ?? return false
+    let cmd = field(args.root(),"command")
+    let it = rules.elems()
+    loop {
+        let .Some(v) = it.next(rules) else { break }
+        let rule = v.as_str() ?? return false
+        if rule == "bash" { return true }
+        if rule.starts_with("bash(") && rule.ends_with(")") && rule.len() > 6 &&
+            Shell6.rule(rule[5..rule.len()-1],cmd) == 1 { return true }
+    }
+    false
+}
+
+priv fn approval6(c: Call, mode: str, tty: bool, read: bool, test8:str="") -> bool
+    needs { Shell6, HostIO, std.sys.Stdio, std.sys.Env, std.sys.FsSys }
+    fails { std.sys.IoError, Problem } {
+    let trusted = Shell6.approval(-1,"","") == 1 && tty
+    if c.id.trim().is_empty() || !safe_text(c.id,false) || !safe_text(c.name,false) ||
+        c.name.trim().is_empty() || c.arguments.len() > 1048576 ||
+        (mode != "interactive" && mode != "auto" && mode != "yolo" && mode != "plan") { return false }
+    let doc = strict(c.arguments) ?? return false
+    if !doc.root().is_object() || (c.name == "bash" && !shell6_valid(c)) { return false }
+    // A path or URL is not an identity for the skill's eventual bytes.
+    let ephemeral = !test8.is_empty() || new_git8(c) || c.name.starts_with("mcp__") || c.name=="install_skill" || c.name=="uninstall_skill" ||
+        c.name=="spawn_agent" || c.name=="subagent" || c.name=="send_message" ||
+        c.name=="followup_task" || c.name=="interrupt_agent" || c.name=="close_agent" ||
+        c.name=="task_create" || c.name=="reminder_create"
+    let verdict = verdict6(c)
+    if verdict == 0 { return false }
+    let reader = read && c.name != "bash" && c.name != "write" && c.name != "edit" && c.name != "notebook_write"
+    if reader && verdict == 2 { return true }
+    if mode == "plan" { return false }
+    let pair: Vec<str> = [c.name.clone(), c.arguments.clone()]
+    if c.name == "bash" && !shell6_literal(c) {
+        let cwd = std.sys.cwd() ?? return false
+        pair.push(cwd)
+    }
+    let identity = std.json.encode(pair)
+    if !matching_ticket8(c,test8) { return false }
+    let exact = exact8(c,"agent",test8)
+    if !ephemeral && verdict == 2 && (mode == "auto" || mode == "yolo") && shell6_literal(c) {
+        return Shell6.approval(7,identity,exact) == 1
+    }
+    if !trusted { return false }
+    if !ephemeral && verdict == 2 && configured6(c) { return Shell6.approval(1,identity,exact) == 1 }
+    let args = doc.root().encode()
+    if args.len() > 32768 || !safe_text(args,false) { return false }
+    if !ephemeral && verdict == 2 && Shell6.approval(0,identity,exact) == 1 {
+        return verdict6(c) == 2 && Shell6.approval(5,identity,exact) == 1
+    }
+    let choice = choose6(c,args,ephemeral || verdict == 1,test8)?
+    if choice == 5 || verdict6(c) != verdict || HostIO.signal() != 0 { return false }
+    let code = Shell6.approval(choice,identity,exact)
+    if code == 2 { std.sys.Stdio.write_out("权限未保存，仅本次允许。\n")? }
+    code == 1 || code == 2
+}

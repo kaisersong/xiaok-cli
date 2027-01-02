@@ -1,0 +1,341 @@
+namespace fastcli
+
+extern service Links7 {
+    fn index(mapped:i32,mut data:[u8]) -> i32 = "xk_registry7"
+    fn checkout(base:[u8],name:[u8],commit:[u8],tree:[u8],local:[u8],mapped:i32,mut data:[u8]) -> i32 = "xk_checkout7"
+    fn decide(keep:i32) = "xk_decide7"
+    fn forget(base:[u8],path:[u8],tag:[u8]) -> i32 = "xk_forget7"
+    fn assets(root:[u8],kind:[u8],mut data:[u8]) -> i32 = "xk_assets7"
+    fn candidates(path:[u8],active:i32,mut data:[u8]) -> i32 = "xk_candidates7"
+    fn mirror(file:[u8],content:[u8],mut root:[u8]) -> i32 = "xk_mirror7"
+    fn bundle(meta:[u8], mut data:[u8]) -> i32 = "xk_bundle_hash7"
+    fn hash(path:[u8], executable:i32, mut data:[u8]) -> i32 = "xk_hash7"
+    fn open(kind:i32,file:[u8],digest:[u8],args:[u8],key:[u8]) -> i32 = "xk_wire_open7"
+    fn kind() -> i32 = "xk_wire_kind7"
+    fn begin(ms:u64) -> i32 = "xk_wire_begin7"
+    fn send(frame:[u8]) -> i32 = "xk_wire_send7"
+    fn read(exact:i32,mut data:[u8]) -> i32 = "xk_wire_read7"
+    fn close() = "xk_wire_close7"
+}
+
+@derive(std.Json)
+priv struct ExtensionText7 {
+    kind:str
+    name:str
+    description:str
+    body:str
+    origin:str
+    digest:str
+    files:Vec<Asset7> = []
+}
+
+@derive(std.Json)
+priv struct Service7 {
+    name:str
+    kind:str
+    program:str
+    digest:str
+    args:Vec<str> = []
+    extensions:Vec<str> = []
+    protocol:str = "legacy"
+    version:str = "2025-11-25"
+    startup:u64 = 5000
+    catalog:u64 = 5000
+    call:u64 = 15000
+    tools:str = "[]"
+    bundled:bool = false
+}
+
+@derive(std.Json)
+priv struct Plugin7 {
+    name:str
+    version:str
+    root:str
+    manifestSHA:str
+    sourceTree:str = ""
+    sourceCommit:str = ""
+    sourceIdentity:str = ""
+    runtime:str = ""
+    enabled:bool = true
+    documents:Vec<ExtensionText7> = []
+    services:Vec<Service7> = []
+    disabled:Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Registry7 {
+    version:u64 = 1
+    plugins:Vec<Plugin7> = []
+}
+
+priv fn digest7(raw:str) -> str { std.enc.hex_str(std.crypto.sha256(raw)) }
+
+priv fn link_hash7(path:str,executable:bool) -> Option<str> needs {Links7} {
+    let buf = std.bytes.Bytes.zeroed(65)
+    let data = buf.slice_mut(0,65)
+    if Links7.hash(path,if executable {1} else {0},mut data)!=1 { return .None }
+    buf.truncate(64)
+    .Some(buf.to_str() ?? return .None)
+}
+
+priv fn relative7(name:str) -> bool {
+    if name.is_empty() || name.len()>1024 || name.contains("\\") || name.contains(":") ||
+        !safe_text(name,false) { return false }
+    for part in name.split("/") {
+        if part.is_empty() || part.starts_with(".") || part.len()>255 { return false }
+    }
+    true
+}
+
+priv fn service_id7(name:str) -> bool {
+    if !res6_simple(name) || name.len()>62 || name.contains("__") || name.contains(".") { return false }
+    for c in name.chars() {
+        if c>=65 && c<=90 { return false }
+    }
+    true
+}
+
+priv fn text_read7(file:str,limit:u64) -> Option<str> needs {HostIO} {
+    if !file.starts_with("/") || file.len()>4095 || !safe_text(file,false) || limit>1048576 { return .None }
+    let buf = std.bytes.Bytes.zeroed(limit)
+    let data = buf.slice_mut(0,limit)
+    let n = HostIO.policy_read(file,mut data)
+    if n<=0 { return .None }
+    buf.truncate(n.to_u64())
+    .Some(buf.to_str() ?? return .None)
+}
+
+priv fn strings7(n:std.json.DocNode,key:str,limit:u64) -> Option<Vec<str>> {
+    let .Some(a) = n.get(key) else { return .Some([]) }
+    if !a.is_array() || a.len()>limit { return .None }
+    let values:Vec<str> = []
+    let it = a.elems()
+    loop {
+        let .Some(v) = it.next(a) else { break }
+        let s = v.as_str() ?? return .None
+        if s.trim().is_empty() || s.len()>2048 || !safe_text(s,false) { return .None }
+        values.push(s)
+    }
+    .Some(values)
+}
+
+priv fn document7(kind:str,path:str,root:str) -> Option<ExtensionText7> needs {HostIO} {
+    if !relative7(path) { return .None }
+    let skill = kind=="skills"
+    let relative = if skill {"$path/SKILL.md"} else {path.clone()}
+    if !relative.ends_with(".md") { return .None }
+    let file = std.path.join(root,relative)
+    let raw = text_read7(file,131072) ?? return .None
+    let normalized = raw.replace("\r\n","\n").trim()
+    if !safe_text(normalized,true) || normalized.is_empty() { return .None }
+    let leaf = std.path.file_name(path) ?? return .None
+    let name = if skill {leaf.clone()} else {leaf[0..leaf.len()-3].clone()}
+    let description = ""
+    let body = normalized.clone()
+    if normalized.starts_with("---\n") {
+        let end = normalized.find("\n---\n") ?? return .None
+        if end<4 { return .None }
+        for line in normalized[4..end].lines() {
+            if line.starts_with("name:") { name = res6_unquote(line[5..line.len()].trim()) }
+            if line.starts_with("description:") { description = res6_unquote(line[12..line.len()].trim()) }
+        }
+        body = normalized[end+5..normalized.len()].trim().clone()
+    } else if skill { return .None }
+    if !res6_simple(name) || name.contains("..") || description.len()>4096 || body.is_empty() { return .None }
+    .Some(ExtensionText7 {kind:kind.clone(),name,description,body,origin:relative,digest:digest7(raw)})
+}
+
+priv fn bundled7(meta:str) -> Option<str> needs {Links7} {
+    let bytes=std.bytes.Bytes.zeroed(65)
+    let data=bytes.slice_mut(0,65)
+    if Links7.bundle(meta,mut data)!=1 { return .None }
+    bytes.truncate(64)
+    .Some(bytes.to_str() ?? return .None)
+}
+
+priv fn service7(n:std.json.DocNode,kind:str,root:str,runtime:str) -> Option<Service7> needs {Links7} {
+    let name = field(n,"name")
+    let command = field(n,"command")
+    let lsp = kind=="lsp"
+    if !service_id7(name) || name=="cua-driver" || !safe_text(command,false) ||
+        tool_value(n,"type","stdio")!="stdio" ||
+        !only(n,["name","type","command","args","timeout","protocol","extensions"]) { return .None }
+    let words = strings7(n,"args",24) ?? return .None
+    if std.text.join(words,"\n").len()>16384 { return .None }
+    let program = ""
+    let extensions = strings7(n,"extensions",24) ?? return .None
+    let python = command=="python3" || command=="python"
+    if python {
+        if lsp || runtime.is_empty() || !runtime.starts_with("/") || !safe_text(runtime,false) ||
+            words!=["mcp-servers/$name/server.py"] { return .None }
+        let meta="$root\n$runtime\n$name"
+        let sha=bundled7(meta) ?? return .None
+        words=[root.clone(),runtime.clone(),name.clone(),sha]
+        program=std.path.join(runtime,"bundled-python/darwin-arm64/python/bin/python3.11")
+    } else if lsp && name=="clangd" {
+        if !words.is_empty() || !extensions.is_empty() { return .None }
+        let candidates:Vec<str> = ["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clangd",
+            "/Library/Developer/CommandLineTools/usr/bin/clangd"]
+        for candidate in candidates {
+            if (command=="clangd" || command==candidate) && link_hash7(candidate,true).is_some() {
+                program=candidate.clone()
+                break
+            }
+        }
+        if program.is_empty() { return .None }
+        extensions = ["c","cc","cpp","cxx","h","hpp","hh","m","mm"]
+        words=["--enable-config=0","--background-index=0","--clang-tidy=0","--compile-commands-dir=/","--log=error","-j=2"]
+    } else {
+        let executable = if command.starts_with("./") {command[2..command.len()].clone()} else {command.clone()}
+        if !relative7(executable) { return .None }
+        let leaf = std.path.file_name(executable) ?? return .None
+        let lower = std.text.ascii_lower_str(leaf)
+        if one6(["node","nodejs","npm","npx","bash","sh","zsh","env","bun","deno","cua-driver"],lower) ||
+            lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs") { return .None }
+        program=std.path.join(root,executable)
+    }
+    if lsp && extensions.is_empty() { extensions.push(name.clone()) }
+    for ext in extensions {
+        if !service_id7(ext) { return .None }
+    }
+    let binary = link_hash7(program,true) ?? return .None
+    let s = Service7 {name:name.clone(),kind:kind.clone(),program,digest:binary,args:words,extensions,bundled:python}
+    if n.get("protocol") is .Some(meta) {
+        if lsp || !only(meta,["mode","version"]) { return .None }
+        s.protocol = field(meta,"mode")
+        if s.protocol=="modern" {
+            s.version = tool_value(meta,"version","2026-07-28")
+            if s.version!="2026-07-28" { return .None }
+        } else if s.protocol!="legacy" { return .None }
+    }
+    if n.get("timeout") is .Some(t) {
+        if !only(t,["startup","catalog","call","resource"]) { return .None }
+        s.startup=tool_number(t,"startup",s.startup)
+        s.catalog=tool_number(t,"catalog",s.catalog)
+        s.call=tool_number(t,"call",s.call)
+        for ms in [s.startup,s.catalog,s.call] { if ms<100 || ms>60000 { return .None } }
+    }
+    .Some(s)
+}
+
+priv fn parse_plugin7(path:str,expected:str,runtime:str) -> Option<Plugin7> needs {HostIO,Links7} {
+    let raw = if path==CLANG7 {
+        "{\"name\":\"clangd\",\"version\":\"system\",\"lspServers\":[{\"name\":\"clangd\",\"command\":\"clangd\"}]}"
+    } else { text_read7(std.path.join(path,"plugin.json"),262144) ?? return .None }
+    let sha = digest7(raw)
+    if !expected.is_empty() && expected!=sha { return .None }
+    let doc = strict(raw) ?? return .None
+    let n = doc.root()
+    let name = field(n,"name")
+    let version = field(n,"version")
+    let platforms = strings7(n,"platforms",16) ?? return .None
+    if !service_id7(name) || name=="cua-computer-use" || !res6_simple(version) ||
+        (!platforms.is_empty() && !platforms.contains("darwin")) { return .None }
+    let p = Plugin7 {name:name.clone(),version:version.clone(),root:path.clone(),manifestSHA:sha,runtime:runtime.clone()}
+    if n.get("hooks") is .Some(hooks) {
+        if !hooks.is_array() || hooks.len()>16 { return .None }
+        let entries = hooks.elems()
+        loop {
+            let .Some(h) = entries.next(hooks) else { break }
+            // Never silently drop an authorization hook or run a command from the workspace.
+            let events = strings7(h,"events",8) ?? return .None
+            if field(h,"type")!="prompt" || events!=["UserPromptSubmit"] || h.get("command").is_some() ||
+                field(h,"prompt").trim().is_empty() { return .None }
+            p.disabled.push("UserPromptSubmit · 未自动注入第三方提示")
+        }
+    }
+    for k in ["skills","commands","agents"] {
+        let files = strings7(n,k,64) ?? return .None
+        for file in files {
+            let document=document7(k,file,path) ?? return .None
+            if k=="skills" { document.files=index_assets7(path,file,files.len()==1) ?? return .None }
+            p.documents.push(document)
+        }
+    }
+    for key in ["mcpServers","lspServers"] {
+        let .Some(items) = n.get(key) else { continue }
+        if !items.is_array() || items.len()>16 { return .None }
+        let it = items.elems()
+        loop {
+            let .Some(entry) = it.next(items) else { break }
+            let kind = if key=="lspServers" {"lsp"} else {"mcp"}
+            let cmd = field(entry,"command")
+            if cmd=="node" || cmd=="nodejs" || ((cmd=="python3" || cmd=="python") && runtime.is_empty()) {
+                let server = field(entry,"name")
+                if !service_id7(server) { return .None }
+                p.disabled.push("$server · 外部运行时 $cmd 未启用")
+                continue
+            }
+            if n.get("toolPermissions").is_some() || n.get("toolPolicy").is_some() { return .None }
+            p.services.push(service7(entry,kind,path,runtime) ?? return .None)
+        }
+    }
+    if p.documents.is_empty() && p.services.is_empty() { return .None }
+    .Some(p)
+}
+
+priv fn unique_registry7(store:Registry7) -> bool {
+    if store.version!=1 || store.plugins.len()>64 { return false }
+    let names=Set.new<str>()
+    for p in store.plugins {
+        if !service_id7(p.name) || !names.insert("plugin/${p.name}") || p.manifestSHA.len()!=64 ||
+           !p.root.starts_with("/") || !safe_text(p.root,false) { return false }
+        if !p.sourceTree.is_empty() && (!lower_hex7(p.sourceTree,64) || !lower_hex7(p.sourceCommit,40) ||
+            p.sourceIdentity.is_empty()) { return false }
+        if p.sourceTree.is_empty() && (!p.sourceCommit.is_empty() || !p.sourceIdentity.is_empty()) { return false }
+        for d in p.documents {
+            let scope = if d.kind=="skills" {""} else {p.name}
+            if !res6_simple(d.name) || !names.insert("${d.kind}/$scope/${d.name}") || !safe_text(d.body,true) ||
+                !relative7(d.origin) || d.digest.len()!=64 { return false }
+        }
+        for s in p.services {
+            if !service_id7(s.name) || s.digest.len()!=64 || !names.insert("service/${s.name}") { return false }
+            if s.kind=="lsp" {
+                for ext in s.extensions { if !names.insert("language/$ext") { return false } }
+            }
+        }
+    }
+    true
+}
+
+priv fn load_registry7(create:bool) -> Option<Registry7> needs {State6,std.sys.Env,std.sys.FsSys} {
+    let cwd = std.sys.cwd() ?? return .None
+    let key = digest7("plugins-v7\n$cwd")
+    let n = State6.begin(base6(),key,if create {1} else {0})
+    if n<0 { return .None }
+    if n==0 { return .Some(Registry7 {}) }
+    let bytes = std.bytes.Bytes.zeroed(n.to_u64())
+    let view = bytes.slice_mut(0,n.to_u64())
+    if State6.load(mut view)!=n { return .None }
+    let raw = bytes.to_str() ?? return .None
+    let _ = strict(raw) ?? return .None
+    let db = std.json.decode<Registry7>(raw) ?? return .None
+    if std.json.encode(db)!=raw || !unique_registry7(db) { return .None }
+    .Some(db)
+}
+
+priv fn registry7() -> Option<Registry7> needs {State6,std.sys.Env,std.sys.FsSys} {
+    if std.os.windows() { return .Some(Registry7 {}) }
+    defer State6.end()
+    load_registry7(false)
+}
+
+priv fn store_registry7(previous:Registry7,next:Registry7,requestSource:str) -> bool
+    needs {State6,std.sys.Env,std.sys.FsSys} {
+    if requestSource!="user" || !unique_registry7(next) { return false }
+    defer State6.end()
+    let current = load_registry7(true) ?? return false
+    if std.json.encode(current)!=std.json.encode(previous) { return false }
+    State6.save(base6(),std.json.encode(next),2)==1
+}
+
+priv fn current_plugin7(p:Plugin7) -> bool needs {HostIO,Links7} {
+    if !p.enabled { return false }
+    let fresh = parse_plugin7(p.root,p.manifestSHA,p.runtime) ?? return false
+    fresh.sourceTree=p.sourceTree.clone()
+    fresh.sourceCommit=p.sourceCommit.clone()
+    fresh.sourceIdentity=p.sourceIdentity.clone()
+    let base = p.clone()
+    for i in 0..base.services.len() { base.services[i].tools = "[]" }
+    std.json.encode(fresh)==std.json.encode(base)
+}

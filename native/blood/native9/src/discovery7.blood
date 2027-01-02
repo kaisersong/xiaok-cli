@@ -1,0 +1,104 @@
+namespace fastcli
+
+priv const CLANG7:str = "/@xiaok-blood/builtin/clangd"
+
+priv fn roots7(cwd:str) -> Vec<str> needs {std.sys.Env} {
+    let roots:Vec<str>=[std.path.join(cwd,".xiaok/plugins")]
+    if (std.sys.Env.var("XIAOK_DISABLE_GLOBAL_PLUGINS") ?? "")=="1" { return roots }
+    let home=std.sys.Env.var("HOME") ?? ""
+    for root in [base6(),std.path.join(home,".xiaok")] {
+        if !root.starts_with("/") || !safe_text(root,false) { continue }
+        let full=std.path.join(root,"plugins")
+        if !roots.contains(full) { roots.push(full) }
+    }
+    roots
+}
+
+priv fn lower_hex7(value:str,length:u64) -> bool {
+    if value.len()!=length { return false }
+    for c in value.chars() {
+        if !(c>=48 && c<=57 || c>=97 && c<=102) { return false }
+    }
+    true
+}
+
+// An absent pointer permits a legacy directory. A broken pointer never does.
+priv fn lookup7(root:str,name:str) -> Option<str> needs {HostIO} {
+    let file=std.path.join(root,".active/$name.json")
+    let buf=std.bytes.Bytes.zeroed(65536)
+    let data=buf.slice_mut(0,65536)
+    let count=HostIO.policy_read(file,mut data)
+    if count<0 { return .None }
+    let path=std.path.join(root,name)
+    if count==0 {
+        if text_read7(std.path.join(path,"plugin.json"),262144).is_none() { return .Some("") }
+        return .Some(path)
+    }
+    buf.truncate(count.to_u64())
+    let doc=strict(buf.to_str() ?? return .None) ?? return .None
+    let n=doc.root()
+    let sha=field(n,"digest")
+    let version=".managed/$name/$sha"
+    let dir=field(n,"pluginDir")
+    let prefix="$version/repo/"
+    if tool_number(n,"pointerVersion",0)!=1 || field(n,"name")!=name ||
+        !lower_hex7(sha,64) || !lower_hex7(field(n,"commit"),40) || field(n,"versionDir")!=version ||
+        !dir.starts_with(prefix) || !relative7(dir[prefix.len()..dir.len()]) { return .None }
+    path=std.path.join(root,dir)
+    let raw=text_read7(std.path.join(path,"plugin.json"),262144) ?? return .None
+    let manifest=strict(raw) ?? return .None
+    let v=field(n,"version")
+    if field(manifest.root(),"name")!=name || (!v.is_empty() && field(manifest.root(),"version")!=v) { return .None }
+    .Some(path)
+}
+
+priv fn plugin_path7(value:str) -> Option<str> needs {HostIO,std.sys.Env,std.sys.FsSys} {
+    let cwd=std.sys.cwd() ?? return .None
+    if value=="clangd" { return .Some(CLANG7) }
+    if value.starts_with("/") && value!=CLANG7 { return .Some(value.clone()) }
+    if value.starts_with("./") && relative7(value[2..value.len()]) {
+        return .Some(std.path.join(cwd,value[2..value.len()].clone()))
+    }
+    if !relative7(value) { return .None }
+    if value.contains("/") { return .Some(std.path.join(cwd,value)) }
+    if !service_id7(value) { return .None }
+    let result=""
+    for root in roots7(cwd) {
+        let path=lookup7(root,value) ?? return .None
+        if path.is_empty() { continue }
+        if !result.is_empty() { return .None }
+        result=path.clone()
+    }
+    if result.is_empty() { return .None }
+    .Some(result)
+}
+
+priv fn plugin_search7(db:Registry7,query:str) -> Option<str> needs {HostIO,Links7,std.sys.Env,std.sys.FsSys} {
+    let cwd=std.sys.cwd() ?? return .None
+    let lower=std.text.ascii_lower_str(query.trim())
+    let names:Vec<str>=["clangd"]
+    for dir in roots7(cwd) {
+        let active=std.path.join(dir,".active")
+        for mode in [0i32,1] {
+            let folder=if mode==0 { dir } else { active }
+            let buf=std.bytes.Bytes.zeroed(131072)
+            let data=buf.slice_mut(0,131072)
+            let size=Links7.candidates(folder,mode,mut data)
+            if size<0 { return .None }
+            buf.truncate(size.to_u64())
+            let output=buf.to_str() ?? return .None
+            for candidate in output.lines() {
+                if names.len()>512 { return .None }
+                if service_id7(candidate) && candidate.contains(lower) && !names.contains(candidate) {
+                    names.push(candidate.clone())
+                }
+            }
+        }
+    }
+    let available:Vec<str>=[]
+    for name in names {
+        if !name.contains(lower) || selected7(db,name).is_some() { continue }
+        if plugin_path7(name).is_some() { available.push(name.clone()) }
+    }
+    .Some("{\"registered\":${summary7(db,query)},\"local\":${std.json.encode(available)}}")
+}

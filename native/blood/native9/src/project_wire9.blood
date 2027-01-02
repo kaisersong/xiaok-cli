@@ -1,0 +1,136 @@
+namespace fastcli
+
+// Input is the session's canonical message envelope. Never pass an upstream
+// event (or arguments embedded in an old receipt) through as an instruction.
+priv fn schema_wire9(rows:std.json.DocNode,messages:bool) -> Option<str> {
+    if !rows.is_array() || rows.len()>512 { return .None }
+    let out:Vec<str>=[]
+    let it=rows.elems()
+    loop {
+        let .Some(row)=it.next(rows) else { break }
+        let f=row.get("function") ?? return .None
+        let name=std.json.encode(field(f,"name"))
+        let description=std.json.encode(field(f,"description"))
+        let params=f.get("parameters") ?? return .None
+        if !params.is_object() || field(row,"type")!="function" { return .None }
+        let shared="\"name\":$name,\"description\":$description"
+        if messages { out.push("{$shared,\"input_schema\":${params.encode()}}") }
+        else { out.push("{\"type\":\"function\",$shared,\"parameters\":${params.encode()},\"strict\":false}") }
+    }
+    .Some("[${std.text.join(out,",")}]")
+}
+
+priv fn receipt_error9(s:str) -> bool {
+    s==UNCERTAIN || s==NOT_RUN || s.starts_with("Denied or invalid tool request.") || s.starts_with("Tool error: ")
+}
+
+priv fn group9(role:str,parts:Vec<str>) -> str {
+    "{\"role\":\"$role\",\"content\":[${std.text.join(parts,",")}]}"
+}
+
+priv fn wire_calls9(m:std.json.DocNode,calls:std.json.DocNode,messages:bool,mut out:Vec<str>) -> bool {
+    let text=field(m,"content")
+    let parts:Vec<str>=[]
+    if !messages && !field(m,"reasoning_content").is_empty() {
+        // Preserve only opaque Responses reasoning, scoped to this session.
+        let items=strict(field(m,"reasoning_content")) ?? return false
+        let rows=items.root()
+        if !rows.is_array() || rows.len()>64 { return false }
+        for i in 0..rows.len() {
+            let item=rows.at(i) ?? return false
+            let opaque=opaque9(item) ?? return false
+            out.push(opaque)
+        }
+    }
+    if !text.is_empty() {
+        let q=std.json.encode(text)
+        if messages { parts.push("{\"type\":\"text\",\"text\":$q}") }
+        else { out.push("{\"role\":\"assistant\",\"content\":$q}") }
+    }
+    if !calls.is_array() || calls.len()==0 || calls.len()>64 { return false }
+    for i in 0..calls.len() {
+        let row=calls.at(i) ?? return false
+        let f=row.get("function") ?? return false
+        let id=std.json.encode(field(row,"id"))
+        let name=std.json.encode(field(f,"name"))
+        let arg=field(f,"arguments")
+        let doc=strict(arg) ?? return false
+        if !doc.root().is_object() { return false }
+        if messages {
+            parts.push("{\"type\":\"tool_use\",\"id\":$id,\"name\":$name,\"input\":${doc.root().encode()}}")
+        } else {
+            out.push("{\"type\":\"function_call\",\"call_id\":$id,\"name\":$name,\"arguments\":${std.json.encode(arg)}}")
+        }
+    }
+    if messages { out.push(group9("assistant",parts)) }
+    true
+}
+
+priv fn opaque9(item:std.json.DocNode) -> Option<str> {
+    let data=field(item,"encrypted_content")
+    let id=field(item,"id")
+    if field(item,"type")!="reasoning" || !model_name(id) || data.is_empty() ||
+       data.len()>EVENT_LIMIT || !safe_text(data,false) { return .None }
+    .Some("{\"type\":\"reasoning\",\"id\":${std.json.encode(id)},\"summary\":[],\"encrypted_content\":${std.json.encode(data)}}")
+}
+
+priv fn project_wire9(t:Target,body:str) -> Option<str> {
+    if t.protocol9=="openai_legacy" {
+        if t.effort9.is_empty() { return .Some(body.clone()) }
+        if !body.ends_with("}") { return .None }
+        let head=body[0..body.len()-1]
+        return .Some("$head,\"reasoning_effort\":${std.json.encode(t.effort9)}}")
+    }
+    if !supported9(t.protocol9) { return .None }
+    let doc=strict(body) ?? return .None
+    let root=doc.root()
+    let history=root.get("messages") ?? return .None
+    if !history.is_array() || history.len()==0 { return .None }
+    let messages=t.protocol9=="anthropic"
+    let out:Vec<str>=[]
+    let results:Vec<str>=[]
+    let system=""
+    let it=history.elems()
+    loop {
+        let .Some(m)=it.next(history) else { break }
+        let role=field(m,"role")
+        if role!="tool" && !results.is_empty() {
+            out.push(group9("user",results))
+            results.clear()
+        }
+        let text=field(m,"content")
+        if role=="system" {
+            if !system.is_empty() || !out.is_empty() { return .None }
+            system=text.clone()
+        } else if role=="tool" {
+            let id=std.json.encode(field(m,"tool_call_id"))
+            let value=std.json.encode(text)
+            if messages {
+                let error=receipt_error9(text)
+                results.push("{\"type\":\"tool_result\",\"tool_use_id\":$id,\"content\":$value,\"is_error\":$error}")
+            } else {
+                out.push("{\"type\":\"function_call_output\",\"call_id\":$id,\"output\":$value}")
+            }
+        } else if role=="assistant" && m.get("tool_calls") is .Some(calls) {
+            if !wire_calls9(m,calls,messages,mut out) { return .None }
+        } else if role=="user" || role=="assistant" {
+            out.push(std.json.encode(Message {role,content:text}))
+        } else { return .None }
+    }
+    if !results.is_empty() { out.push(group9("user",results)) }
+    let items=std.text.join(out,",")
+    let wire="{\"model\":${std.json.encode(t.model)},\"stream\":true"
+    if root.get("tools") is .Some(schemas) {
+        let tools=schema_wire9(schemas,messages) ?? return .None
+        if tools!="[]" { wire.push(",\"tools\":$tools") }
+    }
+    if messages {
+        if !system.is_empty() { wire.push(",\"system\":${std.json.encode(system)}") }
+        wire.push(",\"messages\":[$items],\"max_tokens\":8192}")
+    } else {
+        if !system.is_empty() { wire.push(",\"instructions\":${std.json.encode(system)}") }
+        if !t.effort9.is_empty() { wire.push(",\"reasoning\":{\"effort\":${std.json.encode(t.effort9)}}") }
+        wire.push(",\"input\":[$items],\"store\":false,\"include\":[\"reasoning.encrypted_content\"]}")
+    }
+    .Some(wire)
+}

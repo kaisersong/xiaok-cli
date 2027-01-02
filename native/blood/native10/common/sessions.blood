@@ -1,0 +1,280 @@
+namespace fastcli
+
+// Only the CLI opens a session. Historical tool calls are inert data and are
+// never passed to the executor. The C boundary pins the destination separately.
+extern service SessionIO {
+    fn root(path: [u8], scope: [u8], create_home: i32) -> i32 = "xk_session_root"
+    fn lock(id: [u8], resume: i32) -> i32 = "xk_session_lock"
+    fn read(id: [u8], mut buf: [u8]) -> i32 = "xk_session_read"
+    fn write(id: [u8], data: [u8]) -> i32 = "xk_session_write"
+    fn scan(mut buf: [u8]) -> i32 = "xk_session_scan"
+    fn close() = "xk_session_close"
+    fn error(code: i32) -> i32 = "xk_session_error"
+}
+
+@derive(Copy)
+priv enum SessionAuthority { User, Agent, Scheduler }
+
+priv struct Session {
+    id: str
+    scope: str
+    messages: str
+    forkedFrom: str
+    requestSource: SessionAuthority
+    archive: Vec<Archive7> = []
+    view8: View8 = View8 {}
+}
+
+@derive(std.Json)
+priv struct SessionInfo {
+    id: str
+    updatedMs: u64
+    count: u64
+    forkedFrom: str
+}
+
+priv const SNAPSHOT_LIMIT: u64 = 8_388_608
+
+priv fn session_error() -> str needs { SessionIO } {
+    match SessionIO.error(0) {
+        1 => "session_invalid",
+        2 => "session_not_found",
+        3 => "session_busy",
+        4 => "session_unsafe",
+        5 => "session_too_large",
+        7 => "session_denied",
+        _ => "session_io",
+    }
+}
+
+priv fn session_close() needs { SessionIO } { SessionIO.close() }
+
+priv fn session_id_ok(id: str) -> bool {
+    let parsed = std.Uuid.parse(id) ?? return false
+    parsed.text() == id && id.len() == 36 && id.byte(14) == 52 &&
+        (id.byte(19) == 56 || id.byte(19) == 57 || id.byte(19) == 97 || id.byte(19) == 98)
+}
+
+priv fn session_scope(provider: str, model: str, writable: bool) -> Option<str>
+    needs { SessionIO, std.sys.Env, std.sys.FsSys } {
+    let _ = SessionIO.error(1)
+    if provider.is_empty() || model.is_empty() || provider.len() > 8192 || model.len() > 256 { return .None }
+    let cwd = std.sys.cwd() ?? return .None
+    // Length and encoding boundaries are part of the scope. Never store the raw endpoint.
+    let fields: Vec<str> = [cwd, provider.clone(), model.clone()]
+    let key = std.json.encode(fields)
+    let scope = std.enc.hex_str(std.crypto.sha256(key))
+    let base = config_dir10() ?? ""
+    let create: i32 = 0
+    if base.is_empty() {
+        let home = profile_home10() ?? return .None
+        if home.is_empty() { return .None }
+        base = std.path.join(home, ".xiaok")
+        create = 1
+    }
+    if !writable { create = -1 }
+    if SessionIO.root(base, scope, create) < 0 { return .None }
+    .Some(scope)
+}
+
+priv fn session_calls(node: std.json.DocNode, mut pending: Set<str>, mut seen: Set<str>) -> bool {
+    if !node.is_array() || node.len() == 0 || node.len() > 64 { return false }
+    let it = node.elems()
+    loop {
+        let .Some(item) = it.next(node) else { break }
+        if !only(item, ["type","id","function"]) || field(item,"type") != "function" { return false }
+        let id = field(item,"id")
+        if id.is_empty() || id.len() > 256 || !safe_text(id,false) ||
+            !seen.insert(id.clone()) || !pending.insert(id) { return false }
+        let f = item.get("function") ?? return false
+        let name = field(f,"name")
+        let args = field(f,"arguments")
+        let parsed = strict(args) ?? return false
+        if !only(f, ["name","arguments"]) || name.is_empty() || name.len() > 256 ||
+            !safe_text(name,false) || !safe_text(args,true) || !parsed.root().is_object() { return false }
+    }
+    true
+}
+
+// Completed tool receipts are a durable checkpoint. A user can start a new
+// turn from there without implicitly resuming any previously requested action.
+priv fn session_history(msgs: std.json.DocNode) -> bool needs { SessionIO } {
+    let _ = SessionIO.error(1)
+    if !msgs.is_array() || msgs.len() == 0 { return false }
+    if msgs.len() > 256 { let _ = SessionIO.error(5); return false }
+    let pending = Set.new<str>()
+    let seen = Set.new<str>()
+    let state: u8 = 0
+    let it = msgs.elems()
+    loop {
+        let .Some(m) = it.next(msgs) else { break }
+        let content = m.get("content") ?? return false
+        let text = content.as_str() ?? return false
+        if !safe_text(text,true) { return false }
+        match field(m,"role") {
+            "user" => {
+                if (state != 0 && state != 3) || m.len() != 2 || text.is_empty() { return false }
+                // Providers may legitimately restart their ID sequence on a new user turn.
+                seen = Set.new<str>()
+                state = 1
+            },
+            "assistant" => {
+                if (state != 1 && state != 3) ||
+                    !only(m, ["role","content","reasoning_content","tool_calls"]) { return false }
+                if m.get("reasoning_content") is .Some(v) {
+                    let reasoning = v.as_str() ?? return false
+                    if !safe_text(reasoning,true) { return false }
+                }
+                if m.get("tool_calls") is .Some(calls) {
+                    if !session_calls(calls, mut pending, mut seen) { return false }
+                    state = 2
+                } else {
+                    if text.is_empty() { return false }
+                    state = 0
+                }
+            },
+            "tool" => {
+                if state != 2 || m.len() != 3 || !pending.remove(field(m,"tool_call_id")) { return false }
+                if pending.len() == 0 { state = 3 }
+            },
+            _ => return false,
+        }
+    }
+    state == 0 || state == 3
+}
+
+priv fn session_read(id: str, scope: str) -> Option<Session> needs { SessionIO } {
+    let probe = std.bytes.Bytes.new()
+    let probe_slice = probe.slice_mut(0,0)
+    let size = SessionIO.read(id, mut probe_slice)
+    if size <= 0 { return .None }
+    let bytes = std.bytes.Bytes.zeroed(size.to_u64())
+    let view = bytes.slice_mut(0,size.to_u64())
+    let count = SessionIO.read(id, mut view)
+    if count != size { return .None }
+    let _ = SessionIO.error(1)
+    let raw = bytes.to_str() ?? return .None
+    let doc = strict(raw) ?? return .None
+    let obj = doc.root()
+    if !only(obj, ["version","id","scope","messages","forkedFrom","archive","localOnly"]) ||
+        field(obj,"id") != id || field(obj,"scope") != scope { return .None }
+    let version = obj.get("version") ?? return .None
+    if version.as_u64() != .Some(1) { return .None }
+    let parent = obj.get("forkedFrom") ?? return .None
+    let source = parent.as_str() ?? return .None
+    if !source.is_empty() && (!session_id_ok(source) || source == id) { return .None }
+    let msgs = obj.get("messages") ?? return .None
+    let archive: Vec<Archive7> = []
+    if obj.get("archive") is .Some(entries) {
+        let copy = std.json.decode<Vec<Archive7>>(entries.encode()) ?? return .None
+        if copy.len()>1024 { return .None }
+        for row in copy {
+            if (row.role!="user" && row.role!="assistant") || !safe_text(row.text,true) ||
+                row.text.trim().is_empty() { return .None }
+        }
+        archive = copy
+    }
+    let local=obj.get("localOnly").is_some()
+    if local {
+        if !archive.is_empty() || !source.is_empty() || !msgs.is_array() || msgs.len()!=0 { return .None }
+        let marker=obj.get("localOnly") ?? return .None
+        if marker.as_bool()!=.Some(true) { return .None }
+    } else if !msgs.is_array() || (archive.is_empty() || msgs.len()>0) && !session_history(msgs) { return .None }
+    let text = std.text.from_utf8_slice(msgs.raw_bytes()) ?? return .None
+    .Some(Session { id: id.clone(), scope: scope.clone(), messages: text,
+                    forkedFrom: source, requestSource: .User, archive })
+}
+
+priv fn session_entries() -> Option<Vec<str>> needs { SessionIO } {
+    let bytes = std.bytes.Bytes.zeroed(59_392)
+    let view = bytes.slice_mut(0,59_392)
+    let len = SessionIO.scan(mut view)
+    if len < 0 { return .None }
+    bytes.truncate(len.to_u64())
+    let text = bytes.to_str() ?? return .None
+    let entries = text.lines()
+    entries.sort()
+    .Some(entries)
+}
+
+priv fn session_acquire(scope: str, resume: str, continuing: bool, fork_id: str) -> Option<Session>
+    needs { SessionIO, std.sys.Random } {
+    let _ = SessionIO.error(1)
+    let id = resume.clone()
+    if continuing {
+        let items = session_entries() ?? return .None
+        let _ = SessionIO.error(2)
+        let last = items.pop() ?? return .None
+        if last.len() != 57 { return .None }
+        id = last[21..57].clone()
+    }
+    if !id.is_empty() {
+        if !session_id_ok(id) || SessionIO.lock(id,1) < 0 { return .None }
+        return session_read(id,scope)
+    }
+    let messages = "[]"
+    if !fork_id.is_empty() {
+        let parent = session_read(fork_id,scope) ?? return .None
+        messages = parent.messages.clone()
+    }
+    let _ = SessionIO.error(6)
+    let uuid = std.Uuid.v4() ?? return .None
+    let fresh = uuid.text()
+    if SessionIO.lock(fresh,0) < 0 { return .None }
+    .Some(Session { id: fresh, scope: scope.clone(), messages,
+                    forkedFrom: fork_id.clone(), requestSource: .User })
+}
+
+priv fn session_open(provider: str, model: str, resume: str, continuing: bool, fork_id: str) -> Option<Session>
+    needs { SessionIO, std.sys.Env, std.sys.FsSys, std.sys.Random } {
+    let _ = SessionIO.error(1)
+    if (!resume.is_empty() && !session_id_ok(resume)) ||
+       (!fork_id.is_empty() && !session_id_ok(fork_id)) ||
+       (continuing && (!resume.is_empty() || !fork_id.is_empty())) ||
+       (!resume.is_empty() && !fork_id.is_empty()) { return .None }
+    let fresh = resume.is_empty() && !continuing && fork_id.is_empty()
+    let scope = session_scope(provider,model,fresh) ?? return .None
+    let result = session_acquire(scope,resume,continuing,fork_id)
+    if result.is_none() { session_close() }
+    result
+}
+
+priv fn session_save(s: Session, messages: str,local:bool=false) -> bool needs { SessionIO } {
+    let _ = SessionIO.error(7)
+    if !(s.requestSource is .User) { return false }
+    let _ = SessionIO.error(5)
+    if messages.len() > SNAPSHOT_LIMIT { return false }
+    let _ = SessionIO.error(1)
+    let doc = strict(messages) ?? return false
+    if local {
+        if !s.archive.is_empty() || messages!="[]" || !s.forkedFrom.is_empty() || s.messages!="[]" { return false }
+    } else if (s.archive.is_empty() || messages!="[]") && !session_history(doc.root()) { return false }
+    let additional = if local {",\"localOnly\":true"} else if s.archive.is_empty() { "" } else { ",\"archive\":${std.json.encode(s.archive)}" }
+    let raw = "{\"version\":1,\"id\":${std.json.encode(s.id)},\"scope\":${std.json.encode(s.scope)},\"forkedFrom\":${std.json.encode(s.forkedFrom)},\"messages\":${messages}$additional}"
+    if raw.len() > SNAPSHOT_LIMIT { let _ = SessionIO.error(5); return false }
+    SessionIO.write(s.id,raw) == 0
+}
+
+priv fn session_list(provider: str, model: str) -> Option<Vec<SessionInfo>>
+    needs { SessionIO, std.sys.Env, std.sys.FsSys } {
+    let .Some(scope) = session_scope(provider,model,false) else {
+        if SessionIO.error(0) == 2 { return .Some([]) }
+        return .None
+    }
+    defer session_close()
+    let entries = session_entries() ?? return .None
+    let result: Vec<SessionInfo> = []
+    let size: u64 = 0
+    loop {
+        let line = entries.pop() ?? break
+        if line.len() != 57 { return .None }
+        let updated = std.num.parse_u64(line[0..14]) ?? return .None
+        let id = line[21..57].clone()
+        let session = session_read(id,scope) ?? return .None
+        size += session.messages.len()
+        if size > 67_108_864 { let _ = SessionIO.error(5); return .None }
+        let doc = strict(session.messages) ?? return .None
+        result.push(SessionInfo { id, updatedMs: updated, count: doc.root().len()+session.archive.len(), forkedFrom: session.forkedFrom.clone() })
+    }
+    .Some(result)
+}

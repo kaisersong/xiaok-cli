@@ -7,6 +7,8 @@ on:
   pull_request:
     paths:
       - 'scripts/pack-cli.mjs'
+      - 'native/blood/**'
+      - 'tests/package/blood-entries.test.mjs'
       - 'scripts/prepare-cli-native.mjs'
       - '.github/workflows/cli-install.yml'
       - 'package.json'
@@ -39,6 +41,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build:release
       - run: npm run test:cli-source-bundle
+      - run: node --test tests/package/blood-entries.test.mjs
       - run: npm run pack:cli -- --output artifacts
       - name: Verify fresh consumer install, segmentation and native PTY
         shell: bash

@@ -1,0 +1,33 @@
+namespace fastcli
+
+// The 2.0.0 wire format counts UTF-16 code units. Also used for LSP positions.
+priv fn units7(text:str) -> u64 {
+    let count:u64 = 0
+    for c in text.chars() { count += if c>65535 {2} else {1} }
+    count
+}
+
+priv fn file_receipt7(root:str,path:str,call:Call,old:str,text:str) -> str {
+    let absolute = std.path.join(root,path)
+    if call.name=="write" { return "已写入: $absolute（${units7(text)} 字符）" }
+    let end = "已编辑: $absolute"
+    // Bound allocation and omit unrelated context and large lines. Never send
+    // a whole large file just because its line offsets changed.
+    if old.len()+text.len()>65_536 { return end }
+    let name = std.path.file_name(path) ?? return end
+    let a = old.split("\n")
+    let b = text.split("\n")
+    let left:u64 = 0
+    while left<a.len() && left<b.len() && a[left]==b[left] { left+=1 }
+    let right:u64 = 0
+    while right+left<a.len() && right+left<b.len() &&
+        a[a.len()-right-1]==b[b.len()-right-1] { right+=1 }
+    let removed = a.len()-left-right
+    let added = b.len()-left-right
+    if removed+added>48 || removed+added==0 { return end }
+    let out = "diff --git a/$name b/$name\n--- a/$name\n+++ b/$name\n@@ -${left+1},$removed +${left+1},$added @@"
+    for i in 0..removed { out.push("\n-${a[left+i]}") }
+    for i in 0..added { out.push("\n+${b[left+i]}") }
+    if out.len()>8192 { return end }
+    "$out\n\n$end"
+}

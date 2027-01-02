@@ -1,0 +1,153 @@
+namespace fastcli
+
+priv const OFFICIAL7:str="https://raw.githubusercontent.com/kaisersong/kai-xiaok-plugins/main/registry-v2.json"
+
+priv struct Options7 {
+    force:bool=false
+    probe:bool=false
+    bundled:bool=false
+    runtime:str=""
+    expected:str=""
+    registry:str=""
+    trust:bool=false
+    mappedIndex:bool=false
+    mappedSource:bool=false
+}
+
+@derive(std.Json)
+priv struct Offer7 {
+    name:str
+    version:str
+    description:str
+    commit:str
+    treeSha256:str
+}
+
+priv fn install_args7(args:Vec<str>,start:u64,search:bool) -> Option<Options7> {
+    let o=Options7 {}
+    let pos=start
+    while pos<args.len() {
+        let flag=args[pos]
+        pos+=1
+        if flag=="--registry" && pos<args.len() && o.registry.is_empty() {
+            let reg=args[pos]
+            if reg=="official" || reg==OFFICIAL7 { o.registry="official" }
+            else if reg.starts_with("/") && reg.ends_with("/registry-v2.json") && reg.len()>17 && safe_text(reg,false) {
+                o.registry=reg.clone()
+            } else { return .None }
+            pos+=1
+        } else if flag=="--fake-ip-host" && pos<args.len() {
+            let host=args[pos]
+            if host=="raw.githubusercontent.com" && !o.mappedIndex { o.mappedIndex=true }
+            else if host=="codeload.github.com" && !o.mappedSource { o.mappedSource=true }
+            else { return .None }
+            pos+=1
+        } else if search { return .None }
+        else if flag=="--trust-registry" && !o.trust { o.trust=true }
+        else if flag=="--force" && !o.force { o.force=true }
+        else if flag=="--probe" && !o.probe { o.probe=true }
+        else if flag=="--sha256" && pos<args.len() && o.expected.is_empty() {
+            o.expected=args[pos].clone()
+            if !lower_hex7(o.expected,64) { return .None }
+            pos+=1
+        } else if flag=="--bundled" && !o.bundled && o.runtime.is_empty() { o.bundled=true }
+        else if flag=="--runtime" && pos<args.len() && o.runtime.is_empty() && !o.bundled && !args[pos].is_empty() {
+            o.runtime=args[pos].clone()
+            pos+=1
+        } else { return .None }
+    }
+    if o.registry!="official" && (o.mappedIndex || o.mappedSource) { return .None }
+    if o.registry.is_empty() && o.trust { return .None }
+    if !search && o.registry.starts_with("/") && !o.trust { return .None }
+    .Some(o)
+}
+
+priv fn index7(o:Options7) -> Option<str> needs {HostIO,Links7} {
+    if o.registry.starts_with("/") { return text_read7(o.registry,1048576) }
+    if o.registry!="official" { return .None }
+    let buf=std.bytes.Bytes.zeroed(1048576)
+    let data=buf.slice_mut(0,1048576)
+    let count=Links7.index(if o.mappedIndex {1} else {0},mut data)
+    if count<=0 { return .None }
+    buf.truncate(count.to_u64())
+    .Some(buf.to_str() ?? return .None)
+}
+
+priv fn offers7(o:Options7,query:str,exact:bool) -> Option<Vec<Offer7>> needs {HostIO,Links7} {
+    let raw=index7(o) ?? return .None
+    let doc=strict(raw) ?? return .None
+    let n=doc.root()
+    let repo="kaisersong/kai-xiaok-plugins"
+    if tool_number(n,"version",0)!=2 || field(n,"repo")!=repo { return .None }
+    let array=n.get("plugins") ?? return .None
+    if !array.is_array() || array.len()>512 { return .None }
+    let all:Vec<Offer7>=[]
+    let seen=Set.new<str>()
+    let lower=std.text.ascii_lower_str(query.trim())
+    let it=array.elems()
+    loop {
+        let .Some(row)=it.next(array) else { break }
+        let source=row.get("source") ?? return .None
+        let sha=field(source,"commit")
+        let tree=field(source,"treeSha256")
+        let name=field(row,"name")
+        let version=field(row,"version")
+        let desc=field(row,"description")
+        if !service_id7(name) || !seen.insert(name.clone()) || !res6_simple(version) ||
+            !safe_text(desc,true) || desc.len()>4096 || field(row,"repo")!=repo ||
+            !lower_hex7(tree,64) || !lower_hex7(sha,40) || field(row,"path")!="plugins/$name" { return .None }
+        let platforms=strings7(row,"platforms",12) ?? return .None
+        if (!platforms.is_empty() && !platforms.contains("darwin")) || name=="cua-computer-use" { continue }
+        if exact && query!=name { continue }
+        if !exact && !name.contains(lower) && !std.text.ascii_lower_str(desc).contains(lower) { continue }
+        all.push(Offer7 {name,version,description:desc,commit:sha,treeSha256:tree})
+    }
+    .Some(all)
+}
+
+priv fn enroll7(value:str,o:Options7) -> Option<Plugin7> needs {Links7,HostIO,std.sys.Env,std.sys.FsSys} {
+    let path=""
+    let revision=""
+    let source=""
+    let tag=""
+    let pin=""
+    if o.registry.is_empty() { path=plugin_path7(value) ?? return .None }
+    else {
+        if !service_id7(value) { return .None }
+        let items=offers7(o,value,true) ?? return .None
+        if items.len()!=1 { return .None }
+        let item=items[0]
+        pin=item.version.clone()
+        revision=item.commit.clone()
+        source=item.treeSha256.clone()
+        let folder=if o.registry=="official" {""} else {
+            o.registry[0..o.registry.len()-"/registry-v2.json".len()].clone()
+        }
+        if o.registry!="official" && folder.is_empty() { return .None }
+        let buf=std.bytes.Bytes.zeroed(4096)
+        let data=buf.slice_mut(0,4096)
+        let count=Links7.checkout(base6(),value,revision,source,folder,if o.mappedSource {1} else {0},mut data)
+        if count<=0 { return .None }
+        buf.truncate(count.to_u64())
+        let meta=buf.to_str() ?? return .None
+        let fields=meta.split("\n")
+        if fields.len()!=2 || fields[1].is_empty() { return .None }
+        path=fields[0].clone()
+        tag=fields[1].clone()
+    }
+    let runtime=""
+    if o.bundled { runtime=path.clone() }
+    else if !o.runtime.is_empty() { runtime=plugin_path7(o.runtime) ?? return .None }
+    let found=parse_plugin7(path,o.expected,runtime) ?? return .None
+    if service_id7(value) && found.name!=value { return .None }
+    if !pin.is_empty() && pin!=found.version { return .None }
+    if !runtime.is_empty() {
+        let used=false
+        for service in found.services { if service.bundled { used=true } }
+        if !used { return .None }
+    }
+    found.sourceTree=source
+    found.sourceCommit=revision
+    found.sourceIdentity=tag
+    .Some(found)
+}

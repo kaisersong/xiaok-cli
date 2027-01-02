@@ -1,0 +1,68 @@
+namespace fastcli
+
+priv struct Header7 {
+    path:str
+    content:str
+}
+
+// A bounded set of quoted, project-local headers can be staged for the
+// supported system clangd. The real project tree is never mounted.
+priv fn include_names7(path:str,text:str) -> Option<Vec<str>> {
+    let parts=path.split("/")
+    let _=parts.pop() ?? return .None
+    let dir=std.text.join(parts,"/")
+    let names:Vec<str>=[]
+    for row in text.lines() {
+        let line=row.trim()
+        if !line.starts_with("#") { continue }
+        let pre=line[1..line.len()].trim()
+        if !pre.starts_with("include") { continue }
+        let directive=pre[7..pre.len()].trim()
+        if !directive.starts_with("\"") { continue }
+        let end=directive.find_from("\"",1) ?? return .None
+        let leaf=directive[1..end].clone()
+        let suffixes=leaf.split(".")
+        let ext=std.text.ascii_lower_str(suffixes.pop() ?? "")
+        if !relative7(leaf) || !one6(["h","hh","hxx","hpp","inc","inl","tpp"],ext) { return .None }
+        let name=if dir.is_empty() {leaf} else {std.path.join(dir,leaf)}
+        if !relative7(name) { return .None }
+        if !names.contains(name) { names.push(name) }
+        if names.len()>32 { return .None }
+    }
+    .Some(names)
+}
+
+priv fn headers7(path:str,text:str) -> Option<Vec<Header7>>
+    needs {ProjectTools,Shell6,HostIO,std.sys.Env,std.sys.FsSys} {
+    let files:Vec<Header7>=[]
+    let total:u64=0
+    let names=include_names7(path,text) ?? return .None
+    let i:u64=0
+    while i<names.len() {
+        let name=names[i].clone()
+        i+=1
+        if name==path { continue }
+        let permission=Call {name:"lsp",arguments:"{\"file_path\":${std.json.encode(name)},\"operation\":\"documentSymbol\"}"}
+        if verdict6(permission)!=2 { return .None }
+        let file=tool_file(name) ?? return .None
+        if !file.exists { return .None }
+        total+=file.text.len()
+        if total>2097152 { return .None }
+        let more=include_names7(name,file.text) ?? return .None
+        for child in more {
+            if !names.contains(child) { names.push(child.clone()) }
+        }
+        if names.len()>32 { return .None }
+        files.push(Header7 {path:name,content:file.text.clone()})
+    }
+    .Some(files)
+}
+
+priv fn mirror7(name:str,text:str) -> Option<str> needs {Links7} {
+    let buf=std.bytes.Bytes.zeroed(4096)
+    let data=buf.slice_mut(0,4096)
+    let size=Links7.mirror(name,text,mut data)
+    if size<=0 { return .None }
+    buf.truncate(size.to_u64())
+    .Some(buf.to_str() ?? return .None)
+}

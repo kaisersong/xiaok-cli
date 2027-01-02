@@ -1,0 +1,80 @@
+namespace fastcli
+
+priv const HELP_REMINDER7:str="用法 /reminder 30分钟后提醒我喝水 | list | cancel <id>"
+priv const INVALID_TIME7:str="请提供明确的提醒时间和内容，例如“30分钟后提醒我喝水”或“明天下午 3点30分提醒我寄信”。"
+
+priv fn clock_number7(value:str) -> Option<u64> {
+    if value.is_empty() || value.len()>2 { return .None }
+    for c in value.chars() { if c<48 || c>57 { return .None } }
+    .Some(std.num.parse_u64(value) ?? return .None)
+}
+
+priv fn tomorrow7(input:str,now:u64) -> u64 needs {State6} {
+    let first=input.trim()
+    if !first.starts_with("明早") && !first.starts_with("明天") { return 0 }
+    let time=first[6..first.len()].trim().clone()
+    let afternoon=time.starts_with("下午")
+    let morning=time.starts_with("上午") || first.starts_with("明早")
+    if afternoon && morning { return 0 }
+    if afternoon || time.starts_with("上午") { time=time[6..time.len()].trim().clone() }
+    if time.ends_with("分") { time=time[0..time.len()-3].trim().clone() }
+    if time.ends_with(":") { return 0 }
+    let parts=time.replace("点",":").replace("时",":").split(":")
+    if parts.len()>2 || parts.is_empty() { return 0 }
+    let hour=clock_number7(parts[0].trim()) ?? return 0
+    if hour>23 || ((morning || afternoon) && (hour==0 || hour>12)) { return 0 }
+    let minute:u64=0
+    if parts.len()==2 && !parts[1].trim().is_empty() { minute=clock_number7(parts[1].trim()) ?? return 0 }
+    if minute>59 { return 0 }
+    if afternoon && hour<12 { hour+=12 }
+    State6.tomorrow(now,hour,minute)
+}
+
+priv fn job_owner7(j:Job6) -> bool {
+    j.source=="agent" || (j.source=="user" && j.kind=="reminder" && j.availability=="session_or_daemon")
+}
+
+priv fn reminder_row7(j:Job6) -> str {
+    "  ${j.reminderId} [${j.status}] ${j.scheduleAt} - ${safe_result(j.content)}"
+}
+
+// Only the terminal parser calls this route. The tool dispatcher's authority
+// remains 'agent' and can never create tasks or cancel reminders as a user.
+priv fn direct_reminder7(text:str,session:Session,target:Target,restricted:bool,requestSource:str,direct:bool) -> str
+    needs {SessionIO,Shell6,HostIO,State6,std.sys.Clock,std.sys.Random,std.sys.Env,std.sys.FsSys} {
+    if requestSource!="user" || !(session.requestSource is .User) || !session_id_ok(session.id) { return HELP_REMINDER7 }
+    if text.is_empty() || text=="cancel" || !safe_text(text,false) { return HELP_REMINDER7 }
+    let list=text=="list"
+    let cancel=text.starts_with("cancel ")
+    if !list && !direct { return "更改提醒请直接键入 /reminder 指令。" }
+    if !list && restricted { return "计划或试运行模式下无法更改提醒。" }
+    let name=if list {"reminder_list"} else if cancel {"reminder_cancel"} else {"reminder_create"}
+    let id=if cancel {text[7..text.len()].trim().clone()} else {""}
+    if cancel && !session_id_ok(id) { return "未找到可取消的提醒。" }
+    let payload=if list {"{}"} else if cancel {"{\"reminder_id\":\"$id\"}"} else {"{\"request\":${std.json.encode(text)}}"}
+    let c=Call {name,id:"terminal",arguments:payload.clone()}
+    if !state6_valid(c) || verdict6(c)!=2 { return "操作未获授权，请检查提醒权限。" }
+    let doc=strict(payload) ?? return HELP_REMINDER7
+    let now=now6()
+    let uuid=std.Uuid.v4() ?? return "无法创建提醒标识。"
+    defer State6.end()
+    let data=read6(session.id,!list && !cancel) ?? return "无法打开提醒记录。"
+    if list {
+        let lines:Vec<str>=[]
+        for item in data.jobs {
+            if item.session==session.id && item.kind=="reminder" && job_owner7(item) { lines.push(reminder_row7(item)) }
+        }
+        if lines.is_empty() { return "当前会话还没有提醒。" }
+        return "当前会话提醒\n${std.text.join(lines,"\n")}"
+    }
+    let binding=job_binding6(target)
+    let failed=if cancel {"未找到可取消的提醒 $id"} else {INVALID_TIME7}
+    let result=jobs6(mut data,c,doc.root(),session.id,uuid.text(),now,binding,requestSource) ?? return failed
+    let item=std.json.decode<Job6>(result) ?? return failed
+    if !cancel && session.messages=="[]" && session.archive.is_empty() && !session_save(session,"[]",true) {
+        return "无法保存提醒会话。"
+    }
+    if verdict6(c)!=2 || save6(data,requestSource)!=1 { return "更改未确认，请先用 /reminder list 核对。" }
+    let title=if cancel {"已取消提醒"} else {"已创建提醒"}
+    "$title\n${reminder_row7(item)}"
+}

@@ -1,0 +1,120 @@
+namespace fastcli
+
+// std.path.join may insert "/" after a Windows backslash. Normalize exactly
+// one directory terminator before joining. Do not resolve aliases, device
+// prefixes or '..'. The host checks every path component against its handle.
+priv fn directory10(value:str) -> str {
+    let path=value.replace("\\","/")
+    if path.len()>3 && path.ends_with("/") { return path[0..path.len()-1].clone() }
+    path
+}
+
+priv fn config_dir10() -> Option<str> needs { std.sys.Env } {
+    let raw=std.sys.Env.var("XIAOK_CONFIG_DIR") ?? return .None
+    if std.os.windows() { return .Some(directory10(raw)) }
+    .Some(raw)
+}
+
+// HOME can point to a Git Bash profile. The existing Windows app uses
+// os.homedir(), i.e. USERPROFILE. Never fall through to another user's store.
+priv fn profile_home10() -> Option<str> needs { std.sys.Env } {
+    if std.os.windows() {
+        let value=std.sys.Env.var_non_empty("USERPROFILE") ?? return .None
+        return .Some(directory10(value))
+    }
+    std.sys.Env.var_non_empty("HOME")
+}
+
+// A Windows v2 catalogue can be readable by other local users, but only
+// when all secrets are out of line. Inspect decoded keys, including arrays.
+// Every selected credential still comes through the strict private path.
+priv fn metadata_only10(n:std.json.DocNode) -> bool {
+    if n.is_object() {
+        let it=n.fields()
+        loop {
+            let .Some(f)=it.next(n) else { break }
+            let k=std.text.ascii_lower_str(f.key_str())
+            if one6(["apikey","api_key","x-api-key","authorization","password","secret","access_token","accesstoken","refresh_token","refreshtoken","token"],k) {
+                let value=f.value.as_str_bytes() ?? return false
+                if value.len()!=0 { return false }
+            }
+            if k=="headers" && (!f.value.is_object() || f.value.len()!=0) { return false }
+            if !metadata_only10(f.value) { return false }
+        }
+    } else if n.is_array() {
+        let it=n.elems()
+        loop {
+            let .Some(v)=it.next(n) else { break }
+            if !metadata_only10(v) { return false }
+        }
+    }
+    true
+}
+
+priv fn shared_metadata10(data:[u8]) -> bool {
+    let d=std.json.Doc.parse_bytes_with(data,std.json.ParseOptions {max_depth:64,surrogates:.Reject}) ?? return false
+    let root=d.root()
+    let schema=root.get("schemaVersion") ?? return false
+    schema.as_u64()==.Some(2) && unique_keys(root) && metadata_only10(root)
+}
+
+priv fn profile_bytes10(file:str) -> Option<std.bytes.Bytes> needs { HostIO } {
+    if !std.os.windows() { return private_bytes(file) }
+    if private_bytes(file) is .Some(bytes) { return .Some(bytes) }
+    // Read-only policy files share the same Win32 path, owner, DACL and
+    // no-links requirements. Only the exact config.json can use this fallback.
+    if !file.ends_with("/config.json") && !file.ends_with("\\config.json") { return .None }
+    let buf=std.bytes.Bytes.zeroed(1_048_576)
+    let view=buf.slice_mut(0,1_048_576)
+    let n=HostIO.policy_read(file,mut view)
+    if n<=0 || !shared_metadata10(view[0..n.to_u64()]) {
+        buf.truncate_zeroize(0)
+        return .None
+    }
+    buf.truncate(n.to_u64())
+    .Some(buf)
+}
+
+priv fn absolute10(path:str) -> bool {
+    if std.os.windows() { return std.path.is_abs_in(.Windows,path) }
+    std.path.is_abs(path)
+}
+
+priv fn owner_path10(path:str) -> str {
+    if !std.os.windows() { return path.clone() }
+    std.text.lower(path.replace("/","\\"))
+}
+
+priv fn path_rule10(path:str) -> str {
+    if !std.os.windows() { return std.text.ascii_lower_str(path) }
+    std.text.lower(path.replace("\\","/"))
+}
+
+// Build a strictly smaller catalogue on Windows. Unsupported providers never
+// enter help, tool discovery, --full, a worker, or the authorization service.
+priv fn windows_tool10(name:str) -> bool {
+    local6(name) || state6(name) ||
+        one6(["ask_user","AskUserQuestion","tool_search","bash","render_ui"],name)
+}
+
+priv fn windows_catalog10(raw:str) -> str {
+    let doc=strict(raw) ?? return "[]"
+    let all=doc.root()
+    let it=all.elems()
+    let items:Vec<str>=[]
+    loop {
+        let .Some(item)=it.next(all) else { break }
+        let def=item.get("function") ?? return "[]"
+        if windows_tool10(field(def,"name")) { items.push(item.encode()) }
+    }
+    "[${std.text.join(items,",")}]"
+}
+
+priv fn all_tools10() -> str {
+    if std.os.windows() { let names=tool_names6(registry6()); names.push("ls"); return select6(std.text.join(names,","),true) }
+    CATALOG6
+}
+
+priv fn windows_help10() -> str {
+    "xiaok [chat] [-m ID] [-p TEXT] [--json | --stream] [--plan | --auto | --yolo] [--dry-run] [--max-turns N] [--timeout-ms MS]\n      [-c | --resume ID | --fork-session ID] [--full]\nxiaok models list [--json]   xiaok models check [-m ID] [--json]\nxiaok sessions list | view ID | import FILE.json   旧会话导入仅供查看\nxiaok review [--staged | --patch | --unstaged]   本地 Git 检查\n默认使用精简工具，不加载插件。--full 展开可用的 Windows 工具。\n--windows-native-build 仅本次交互可申请原生构建，每条单独确认。临时 AppContainer 允许 registryRead，禁网络。\n配置读取 %USERPROFILE%\\.xiaok 或 XIAOK_CONFIG_DIR。内网明文模型仅可显式使用 --allow-tailnet-http，不传密钥。\n直连本机  --port PORT --model NAME\n/clear 新会话   /models 模型列表   /model [ID]   /mode   /tools [all]   /exit 退出\n/context 项目说明   /compact [undo]   /statusline   /goal TEXT   /reminder   /inbox\n/diff [--staged]   /review   !命令 受限执行，运行项目测试需逐次批准\nEnter 发送   Ctrl+J 换行   Tab 补全   Esc 取消本轮   ↑↓ 历史   Ctrl+R 搜索   Ctrl+O 记录   Shift+Tab 切换权限\n"
+}

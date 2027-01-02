@@ -1,0 +1,238 @@
+namespace fastcli
+
+priv fn take7(length:u64,exact:bool) -> Option<str> needs {Links7} {
+    if length==0 || length>1048576 { return .None }
+    let bytes = std.bytes.Bytes.zeroed(length)
+    let buf = bytes.slice_mut(0,length)
+    let n = Links7.read(if exact {1} else {0},mut buf)
+    if n<=0 { return .None }
+    bytes.truncate(n.to_u64())
+    .Some(bytes.to_str() ?? return .None)
+}
+
+priv fn packet7(lsp:bool) -> Option<str> needs {Links7} {
+    if !lsp { return take7(1048576,false) }
+    let size:u64 = 0
+    for _ in 0..12 {
+        let line = take7(4096,false) ?? return .None
+        if !line.ends_with("\r\n") { return .None }
+        if line=="\r\n" { return take7(size,true) }
+        let lower = std.text.ascii_lower_str(line)
+        if lower.starts_with("content-length:") {
+            if size!=0 { return .None }
+            size=std.num.parse_u64(line[15..line.len()].trim()) ?? return .None
+            if size==0 || size>1048576 { return .None }
+        } else if !lower.starts_with("content-type:") { return .None }
+    }
+    .None
+}
+
+priv fn outgoing7(payload:str,lsp:bool) -> bool needs {Links7} {
+    if payload.len()>1572864 { return false }
+    let frame = if lsp {"Content-Length: ${payload.len()}\r\n\r\n$payload"} else {"$payload\n"}
+    Links7.send(frame)==1
+}
+
+priv fn notify7(name:str,params:str,lsp:bool) -> bool needs {Links7} {
+    if Links7.begin(2500)<=0 { return false }
+    outgoing7("{\"jsonrpc\":\"2.0\",\"method\":\"$name\",\"params\":$params}",lsp)
+}
+
+// One request in flight. Notifications are bounded and cannot invoke client
+// services, obtain roots, sample the model or synthesize an approval.
+priv fn rpc7(name:str,params:str,lsp:bool,ms:u64) -> Option<str> needs {Links7} {
+    let seq = Links7.begin(ms)
+    if seq<=0 { return .None }
+    let payload = "{\"jsonrpc\":\"2.0\",\"id\":$seq,\"method\":\"$name\",\"params\":$params}"
+    if !outgoing7(payload,lsp) { return .None }
+    for _ in 0..96 {
+        let raw = packet7(lsp) ?? return .None
+        let doc = strict(raw) ?? return .None
+        let n = doc.root()
+        if field(n,"jsonrpc")!="2.0" || n.get("error").is_some() { return .None }
+        if n.get("method").is_some() {
+            if n.get("id").is_some() || n.get("result").is_some() || field(n,"method").is_empty() { return .None }
+            if !lsp && !one6(["notifications/message","notifications/progress","notifications/resources/updated",
+                "notifications/resources/list_changed","notifications/prompts/list_changed"],field(n,"method")) { return .None }
+            continue
+        }
+        if tool_number(n,"id",0)!=seq.to_u64() { return .None }
+        let result = n.get("result") ?? return .None
+        return .Some(result.encode())
+    }
+    .None
+}
+
+priv fn disconnect7() needs {Links7} {
+    if Links7.kind()==2 {
+        if rpc7("shutdown","null",true,250).is_some() { let _ = notify7("exit","null",true) }
+    }
+    Links7.close()
+}
+
+priv fn start_service7(s:Service7,scope:str) -> i32 needs {Links7} {
+    let kind:i32 = if s.kind=="lsp" {2} else if s.bundled {3} else {1}
+    if Links7.kind()!=kind { disconnect7() }
+    let key = digest7("${std.json.encode(s)}\n$scope")
+    Links7.open(kind,s.program,s.digest,std.text.join(s.args,"\n"),key)
+}
+
+priv const CLIENT7:str = "{\"name\":\"xiaok-blood\",\"version\":\"0.7.0\"}"
+
+priv fn meta7(s:Service7,fields:str) -> str {
+    if s.protocol!="modern" { return "{$fields}" }
+    let sep = if fields.is_empty() {""} else {","}
+    "{$fields$sep\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"${s.version}\",\"io.modelcontextprotocol/clientInfo\":$CLIENT7,\"io.modelcontextprotocol/clientCapabilities\":{}}}"
+}
+
+priv fn mcp_hello7(s:Service7) -> bool needs {Links7} {
+    let modern = s.protocol=="modern"
+    let method = if modern {"server/discover"} else {"initialize"}
+    let params = if modern {meta7(s,"")} else {
+        "{\"protocolVersion\":\"${s.version}\",\"capabilities\":{},\"clientInfo\":$CLIENT7}"
+    }
+    let raw = rpc7(method,params,false,s.startup) ?? return false
+    let doc = strict(raw) ?? return false
+    let result = doc.root()
+    let capabilities = result.get("capabilities") ?? return false
+    let tools = capabilities.get("tools") ?? return false
+    if !tools.is_object() { return false }
+    if modern {
+        let versions = strings7(result,"supportedVersions",32) ?? return false
+        return versions.contains(s.version)
+    }
+    if !one6(["2024-11-05","2025-03-26","2025-06-18","2025-11-25"],field(result,"protocolVersion")) { return false }
+    notify7("notifications/initialized","{}",false)
+}
+
+priv fn mcp_name7(s:str) -> bool {
+    if s.is_empty() || s.contains("__") || s.len()>64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && b!=45 && b!=95 { return false }
+    }
+    true
+}
+
+priv fn tool_json7(server:str,t:std.json.DocNode) -> Option<str> {
+    let name = field(t,"name")
+    let full = "mcp__${server}__$name"
+    let desc = field(t,"description")
+    if !mcp_name7(name) || full.len()>64 || desc.len()>4096 || !safe_text(desc,true) { return .None }
+    let spec = t.get("inputSchema") ?? return .None
+    if field(spec,"type")!="object" { return .None }
+    let schema = spec.encode()
+    if schema.len()>24576 || schema.contains("__proto__") { return .None }
+    let summary = std.json.encode("本地插件 $server · $desc")
+    .Some("{\"type\":\"function\",\"function\":{\"name\":\"$full\",\"description\":$summary,\"parameters\":$schema}}")
+}
+
+priv fn tools_list7(s:Service7) -> Option<str> needs {Links7} {
+    let result:Vec<str> = []
+    let seen = Set.new<str>()
+    let cursors = Set.new<str>()
+    let fields = ""
+    let size:u64 = 0
+    for _ in 0..12 {
+        let raw = rpc7("tools/list",meta7(s,fields),false,s.catalog) ?? return .None
+        let doc = strict(raw) ?? return .None
+        let n = doc.root()
+        let tools = n.get("tools") ?? return .None
+        if !tools.is_array() || tools.len()>128 { return .None }
+        let it = tools.elems()
+        loop {
+            let .Some(item) = it.next(tools) else { break }
+            let json = tool_json7(s.name,item) ?? return .None
+            size+=json.len()
+            if size>131072 || result.len()>=128 || !seen.insert(field(item,"name")) { return .None }
+            result.push(json)
+        }
+        let cursor = field(n,"nextCursor")
+        if cursor.is_empty() { return .Some("[${std.text.join(result,",")}]") }
+        if cursor.len()>2048 || !safe_text(cursor,false) || !cursors.insert(cursor.clone()) { return .None }
+        fields="\"cursor\":${std.json.encode(cursor)}"
+    }
+    .None
+}
+
+priv fn probe7(s:Service7) -> Option<str> needs {Links7} {
+    if s.kind!="mcp" { return .None }
+    defer Links7.close()
+    if start_service7(s,"catalog")!=1 || !mcp_hello7(s) { return .None }
+    tools_list7(s)
+}
+
+priv fn mcp_valid7(s:Service7,c:Call) -> bool {
+    if s.kind!="mcp" || !c.name.starts_with("mcp__${s.name}__") || c.arguments.len()>65536 { return false }
+    let doc = strict(s.tools) ?? return false
+    let array = doc.root()
+    let it = array.elems()
+    loop {
+        let .Some(item) = it.next(array) else { return false }
+        let f = item.get("function") ?? return false
+        if field(f,"name")!=c.name { continue }
+        let spec = f.get("parameters") ?? return false
+        let args = strict(c.arguments) ?? return false
+        if !args.root().is_object() || field(spec,"type")!="object" { return false }
+        if spec.get("properties").is_none() { return args.root().len()==0 && spec.get("required").is_none() }
+        return schema6(spec,args.root(),0)
+    }
+}
+
+priv fn mcp_text7(raw:str) -> Option<ToolResult> {
+    let doc = strict(raw) ?? return .None
+    let n = doc.root()
+    let failed = false
+    if n.get("isError") is .Some(flag) { failed=flag.as_bool() ?? return .None }
+    let parts:Vec<str> = []
+    if n.get("content") is .Some(items) {
+        if !items.is_array() || items.len()>256 { return .None }
+        let it=items.elems()
+        loop {
+            let .Some(item)=it.next(items) else { break }
+            if field(item,"type")=="text" {
+                let text = field(item,"text")
+                if !safe_text(text,true) { return .None }
+                parts.push(text.clone())
+            }
+        }
+    }
+    if parts.is_empty() && n.get("structuredContent") is .Some(obj) { parts.push(obj.encode()) }
+    if parts.is_empty() { return .None }
+    let text=std.text.join(parts,"\n")
+    if failed { return .Some(res6_error(safe_result(text))) }
+    .Some(res6_ok(text))
+}
+
+priv fn mcp_call7(s:Service7,c:Call,mut sent:bool) -> Option<ToolResult> needs {Links7} {
+    if !mcp_valid7(s,c) { return .None }
+    let ready = start_service7(s,"call")
+    if ready==0 { return .None }
+    if ready==1 && !mcp_hello7(s) { return .None }
+    // Flush pending notifications and verify the exact approved catalog,
+    // including when a long-lived provider is reused.
+    let fresh = tools_list7(s) ?? return .None
+    if fresh!=s.tools { return .None }
+    let short = c.name[7+s.name.len()..c.name.len()]
+    let args = strict(c.arguments) ?? return .None
+    let fields = "\"name\":${std.json.encode(short.clone())},\"arguments\":${args.root().encode()}"
+    sent=true
+    let raw = rpc7("tools/call",meta7(s,fields),false,s.call) ?? return .None
+    if s.bundled && c.name==SLIDE7 {
+        let doc=strict(raw) ?? return .None
+        let result=doc.root()
+        if result.get("isError") is .Some(flag) && flag.as_bool()!=.Some(false) { return .None }
+        let data=result.get("structuredContent") ?? return .Some(res6_error("缺少渲染结构化结果。"))
+        let success=data.get("success") ?? return .None
+        if success.as_bool()!=.Some(true) {
+            let errors=data.get("errors") ?? return .None
+            return .Some(res6_error(clipped(errors.encode(),2048)))
+        }
+        let html=field(data,"html")
+        if html.len()>1048576 || !safe_text(html,true) || !html.contains("</html>") || !html.contains("data-brief-hash=") {
+            return .Some(res6_error("渲染结果不完整，无法保存。"))
+        }
+        return .Some(ToolResult {ok:true,text:html.clone()})
+    }
+    mcp_text7(raw)
+}

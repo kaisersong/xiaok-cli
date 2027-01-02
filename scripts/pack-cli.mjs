@@ -99,6 +99,18 @@ export async function packCli({ output = root, npmCli = process.env.npm_execpath
     manifest.scripts = { postinstall: manifest.scripts.postinstall };
     manifest.bundleDependencies = ['nodejieba'];
     await writeFile(join(scratch, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    if (manifest.name === 'xiaokcode') {
+      const blood = join(root, 'native', 'blood');
+      const payload = join(scratch, 'native');
+      await cp(join(blood, 'payload'), payload, {recursive: true});
+      await cp(join(blood, 'compat.cjs'), join(payload, 'entry.exe'));
+      await cp(join(blood, 'select.cjs'), join(payload, 'select.cjs'));
+      const meta = await readJson(join(payload, 'artifacts.json'));
+      if (meta.version !== manifest.version) throw Error('Rebuild native CLI assets for this version before packing');
+      manifest.files.push('native');
+      manifest.bin = { xiaok: 'native/entry.exe', 'xiaok-classic': 'dist/index.js' };
+      manifest.scripts.preinstall = 'node native/select.cjs';
+    }
     await bundleNativeSource({ root, stage: scratch, npmCli });
     await mkdir(resolve(output), { recursive: true });
     const result = JSON.parse(npm(npmCli, ['pack', '--ignore-scripts', '--json', '--pack-destination', resolve(output)], scratch));

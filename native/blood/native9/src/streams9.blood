@@ -1,0 +1,321 @@
+namespace fastcli
+
+// Requests never share stream state. Indices are scoped to a single response.
+// A completed part is not a completed response, and never starts execution.
+priv struct Piece9 {
+    id:str
+    kind:str
+    call_id:str = ""
+    name:str = ""
+    data:str = ""
+    closed:bool = false
+    sealed:bool = false
+    part:bool = false
+    end_part:bool = false
+    opaque:str = ""
+}
+
+priv struct Frame9 {
+    id:str = ""
+    pieces:Vec<Piece9> = []
+    seq:Option<u64> = .None
+    cached:u64 = 0
+    legacy_total:Option<u64> = .None
+}
+
+priv fn numeric9(row:std.json.DocNode,key:str) -> u64 fails {Problem} {
+    let v=row.get(key) ?? fail .BadStream
+    let n=v.as_u64() ?? fail .BadStream
+    if n>1_000_000_000 { fail .TooLarge }
+    n
+}
+
+priv fn usage9(mut r:Reply,row:std.json.DocNode) fails { Problem } {
+    let .Some(u)=row.get("usage") else { return }
+    if u.is_null() { return }
+    if !u.is_object() { fail .BadStream }
+    let chat=r.protocol9=="openai_legacy"
+    let input_key=if chat { "prompt_tokens" } else { "input_tokens" }
+    let output_key=if chat { "completion_tokens" } else { "output_tokens" }
+    if u.get(input_key).is_some() {
+        let input=numeric9(u,input_key)?
+        if r.protocol9=="anthropic" && (u.get("cache_creation_input_tokens").is_some() || u.get("cache_read_input_tokens").is_some()) {
+            r.frame9.cached=0
+            for key in ["cache_creation_input_tokens","cache_read_input_tokens"] {
+                if u.get(key).is_some() { r.frame9.cached+=numeric9(u,key)? }
+            }
+        }
+        r.usage.inputTokens=input+r.frame9.cached
+        r.has_input8=true
+    }
+    if u.get(output_key).is_some() {
+        r.usage.outputTokens=numeric9(u,output_key)?
+        r.has_output8=true
+    }
+    if r.usage.inputTokens>1_000_000_000 { fail .BadStream }
+    if u.get("total_tokens").is_some() {
+        let total=numeric9(u,"total_tokens")?
+        if total!=r.usage.inputTokens+r.usage.outputTokens { fail .BadStream }
+        if chat {
+            if !r.has_input8 || !r.has_output8 { fail .BadStream }
+            r.frame9.legacy_total=.Some(total)
+        }
+    }
+}
+
+priv fn text9(mut r:Reply,s:str,stream:bool) needs {std.sys.Stdio} fails {Problem,std.sys.IoError} {
+    if !safe_text(s,true) { fail .BadStream }
+    if r.text.len()+s.len()>8_388_608 { fail .TooLarge }
+    r.text.push(s)
+    if stream && !s.is_empty() {
+        clear_wait8(mut r)?
+        std.sys.Stdio.write_out_no_sigpipe(s)?
+    }
+}
+
+priv fn string9(n:std.json.DocNode,key:str) -> str fails {Problem} {
+    let v=n.get(key) ?? fail .BadStream
+    let s=v.as_str() ?? fail .BadStream
+    s.clone()
+}
+
+priv fn args9(mut r:Reply,i:u64,s:str) fails {Problem} {
+    if r.call_bytes+s.len()>EVENT_LIMIT || r.frame9.pieces[i].data.len()+s.len()>131072 { fail .TooLarge }
+    r.call_bytes+=s.len()
+    r.frame9.pieces[i].data.push(s)
+}
+
+priv fn finish9(mut r:Reply) fails { Problem } {
+    let opaque:Vec<str>=[]
+    let size:u64=0
+    for piece in r.frame9.pieces {
+        if !piece.closed { fail .Incomplete }
+        if piece.kind=="function_call" || piece.kind=="tool_use" {
+            r.calls.push(Call { id:piece.call_id.clone(),name:piece.name.clone(),arguments:piece.data.clone() })
+        } else if piece.kind=="reasoning" {
+            if piece.opaque.is_empty() && !piece.end_part { fail .Incomplete }
+            size+=piece.opaque.len()
+            if size>EVENT_LIMIT { fail .TooLarge }
+            if !piece.opaque.is_empty() { opaque.push(piece.opaque.clone()) }
+        }
+    }
+    if !r.calls.is_empty() {
+        validate_calls(r.calls)?
+        if !opaque.is_empty() { r.reasoning="[${std.text.join(opaque,",")}]" }
+    } else if r.text.trim().is_empty() { fail .BadStream }
+    r.finished=true
+}
+
+priv fn messages9(mut r:Reply,root:std.json.DocNode,kind:str,stream:bool)
+    needs {std.sys.Stdio} fails {Problem,std.sys.IoError} {
+    if kind=="ping" { return }
+    if kind=="message_start" {
+        let msg=root.get("message") ?? fail .BadStream
+        let content=msg.get("content") ?? fail .BadStream
+        let id=field(msg,"id")
+        if !r.frame9.id.is_empty() || !model_name(id) || field(msg,"role")!="assistant" ||
+           !content.is_array() || content.len()!=0 || !field(msg,"stop_reason").is_empty() { fail .BadStream }
+        r.frame9.id=id.clone()
+        usage9(mut r,msg)?
+        return
+    }
+    if r.frame9.id.is_empty() { fail .Incomplete }
+    if kind=="message_stop" {
+        if !r.finished { fail .Incomplete }
+        r.done=true
+        return
+    }
+    if r.finished { fail .BadStream }
+    if kind=="message_delta" {
+        let delta=root.get("delta") ?? fail .BadStream
+        let stop=field(delta,"stop_reason")
+        if stop=="max_tokens" || stop=="pause_turn" || stop=="model_context_window_exceeded" { fail .Incomplete }
+        if stop=="refusal" { fail .Filtered }
+        usage9(mut r,root)?
+        finish9(mut r)?
+        if stop=="tool_use" && !r.calls.is_empty() { return }
+        if (stop=="end_turn" || stop=="stop_sequence") && r.calls.is_empty() { return }
+        fail .BadStream
+    }
+    let i=numeric9(root,"index")?
+    if i>=64 { fail .TooLarge }
+    if kind=="content_block_start" {
+        if i!=r.frame9.pieces.len() || (i>0 && !r.frame9.pieces[i-1].closed) { fail .BadStream }
+        let block=root.get("content_block") ?? fail .BadStream
+        let ty=field(block,"type")
+        if ty=="text" {
+            text9(mut r,string9(block,"text")?,stream)?
+            r.frame9.pieces.push(Piece9 { id:"",kind:ty })
+        } else if ty=="tool_use" {
+            let id=field(block,"id")
+            let name=field(block,"name")
+            let input=block.get("input") ?? fail .BadStream
+            if !model_name(id) || !model_name(name) || !input.is_object() { fail .BadStream }
+            let data=if input.len()==0 {""} else {input.encode()}
+            r.frame9.pieces.push(Piece9 { id:id.clone(),call_id:id,name,kind:ty,sealed:!data.is_empty() })
+            args9(mut r,i,data)?
+        } else { fail .BadStream }
+        return
+    }
+    if i>=r.frame9.pieces.len() || r.frame9.pieces[i].closed { fail .BadStream }
+    let tool=r.frame9.pieces[i].kind=="tool_use"
+    if kind=="content_block_stop" {
+        if tool && r.frame9.pieces[i].data.is_empty() { r.frame9.pieces[i].data="{}" }
+        r.frame9.pieces[i].closed=true
+        return
+    }
+    if kind!="content_block_delta" { fail .BadStream }
+    let delta=root.get("delta") ?? fail .BadStream
+    if field(delta,"type")=="input_json_delta" && tool && !r.frame9.pieces[i].sealed {
+        args9(mut r,i,string9(delta,"partial_json")?)?
+    } else if field(delta,"type")=="text_delta" && !tool {
+        text9(mut r,string9(delta,"text")?,stream)?
+    } else { fail .BadStream }
+}
+
+priv fn output_matches9(p:Piece9,item:std.json.DocNode) -> bool {
+    if field(item,"id")!=p.id || field(item,"type")!=p.kind { return false }
+    if item.get("status").is_some() && field(item,"status")!="completed" { return false }
+    if p.kind=="function_call" {
+        return p.sealed && field(item,"call_id")==p.call_id && field(item,"name")==p.name && field(item,"arguments")==p.data
+    }
+    if p.kind=="reasoning" {
+        if !p.opaque.is_empty() { return opaque9(item)==.Some(p.opaque.clone()) }
+        let content=item.get("content") ?? return false
+        let part=content.at(0) ?? return false
+        return p.end_part && content.len()==1 && field(part,"type")=="reasoning_text" &&
+            field(part,"text")==p.data && field(item,"encrypted_content").is_empty()
+    }
+    if p.kind!="message" || field(item,"role")!="assistant" || !p.end_part { return false }
+    let content=item.get("content") ?? return false
+    if !content.is_array() || content.len()!=1 { return false }
+    let part=content.at(0) ?? return false
+    field(part,"type")=="output_text" && field(part,"text")==p.data
+}
+
+priv fn response_status9(mut r:Reply,event:std.json.DocNode,kind:str) fails {Problem} {
+    let body=event.get("response") ?? fail .BadStream
+    let id=field(body,"id")
+    let state=field(body,"status")
+    if !model_name(id) || (body.get("error") is .Some(err) && !err.is_null()) { fail .Service }
+    if kind=="response.created" {
+        if !r.frame9.id.is_empty() || (state!="in_progress" && state!="queued") { fail .BadStream }
+        r.frame9.id=id
+        return
+    }
+    if r.frame9.id!=id { fail .BadStream }
+    if kind=="response.in_progress" && state=="in_progress" { return }
+    if kind!="response.completed" || state!="completed" { fail .Incomplete }
+    let rows=body.get("output") ?? fail .BadStream
+    if !rows.is_array() || rows.len()!=r.frame9.pieces.len() { fail .Incomplete }
+    for i in 0..rows.len() {
+        let item=rows.at(i) ?? fail .BadStream
+        if !r.frame9.pieces[i].closed || !output_matches9(r.frame9.pieces[i],item) { fail .BadStream }
+    }
+    usage9(mut r,body)?
+    finish9(mut r)?
+    r.done=true
+}
+
+priv fn responses9(mut r:Reply,root:std.json.DocNode,kind:str,stream:bool)
+    needs {std.sys.Stdio} fails {Problem,std.sys.IoError} {
+    if root.get("sequence_number").is_some() {
+        let n=numeric9(root,"sequence_number")?
+        if r.frame9.seq is .Some(last) && n!=last+1 { fail .Incomplete }
+        r.frame9.seq=.Some(n)
+    } else if r.frame9.seq.is_some() { fail .Incomplete }
+    if kind=="response.failed" { fail .Service }
+    if kind=="response.incomplete" || kind=="response.cancelled" { fail .Incomplete }
+    if kind=="response.created" || kind=="response.in_progress" || kind=="response.completed" {
+        response_status9(mut r,root,kind)?
+        return
+    }
+    if r.frame9.id.is_empty() { fail .Incomplete }
+    let i=numeric9(root,"output_index")?
+    if i>=64 { fail .TooLarge }
+    if kind=="response.output_item.added" {
+        if i!=r.frame9.pieces.len() { fail .BadStream }
+        let item=root.get("item") ?? fail .BadStream
+        let ty=field(item,"type")
+        let id=field(item,"id")
+        if !model_name(id) { fail .BadStream }
+        for prev in r.frame9.pieces { if prev.id==id { fail .BadStream } }
+        let part=Piece9 {id,kind:ty.clone()}
+        if ty=="function_call" {
+            part.name=field(item,"name")
+            part.call_id=field(item,"call_id")
+            if !model_name(part.name) || !model_name(part.call_id) || !field(item,"arguments").is_empty() { fail .BadStream }
+        } else if ty=="message" {
+            if field(item,"role")!="assistant" { fail .BadStream }
+            let list=item.get("content") ?? fail .BadStream
+            if !list.is_array() || list.len()!=0 { fail .BadStream }
+        } else if ty!="reasoning" { fail .BadStream }
+        r.frame9.pieces.push(part)
+        return
+    }
+    if i>=r.frame9.pieces.len() || r.frame9.pieces[i].closed { fail .BadStream }
+    let ty=r.frame9.pieces[i].kind.clone()
+    if kind=="response.output_item.done" {
+        let item=root.get("item") ?? fail .BadStream
+        if ty=="reasoning" && !field(item,"encrypted_content").is_empty() { r.frame9.pieces[i].opaque=opaque9(item) ?? fail .BadStream }
+        if !output_matches9(r.frame9.pieces[i],item) { fail .BadStream }
+        r.frame9.pieces[i].closed=true
+        return
+    }
+    if field(root,"item_id")!=r.frame9.pieces[i].id { fail .BadStream }
+    if ty=="function_call" {
+        if r.frame9.pieces[i].sealed { fail .BadStream }
+        if kind=="response.function_call_arguments.delta" {
+            args9(mut r,i,string9(root,"delta")?)?
+            return
+        }
+        if kind=="response.function_call_arguments.done" && !r.frame9.pieces[i].data.is_empty() &&
+            field(root,"arguments")==r.frame9.pieces[i].data {
+            if root.get("name").is_some() && field(root,"name")!=r.frame9.pieces[i].name { fail .BadStream }
+            r.frame9.pieces[i].sealed=true
+            return
+        }
+        fail .BadStream
+    }
+    let hidden=ty=="reasoning"
+    let channel=if hidden {"reasoning_text"} else {"output_text"}
+    if (!hidden && ty!="message") || numeric9(root,"content_index")? !=0 || r.frame9.pieces[i].end_part { fail .BadStream }
+    if kind=="response.content_part.added" {
+        let p=root.get("part") ?? fail .BadStream
+        if field(p,"type")=="refusal" { fail .Filtered }
+        if field(p,"type")!=channel || r.frame9.pieces[i].part || !field(p,"text").is_empty() { fail .BadStream }
+        r.frame9.pieces[i].part=true
+        return
+    }
+    if !r.frame9.pieces[i].part { fail .BadStream }
+    if kind=="response.content_part.done" {
+        let p=root.get("part") ?? fail .BadStream
+        if !r.frame9.pieces[i].sealed || field(p,"type")!=channel || field(p,"text")!=r.frame9.pieces[i].data {
+            fail .BadStream
+        }
+        r.frame9.pieces[i].end_part=true
+        return
+    }
+    if r.frame9.pieces[i].sealed { fail .BadStream }
+    if kind=="response.$channel.delta" {
+        let delta=string9(root,"delta")?
+        if !hidden { text9(mut r,delta,stream)? }
+        else if r.frame9.pieces[i].data.len()+delta.len()>EVENT_LIMIT { fail .TooLarge }
+        r.frame9.pieces[i].data.push(delta)
+    } else if kind=="response.$channel.done" && field(root,"text")==r.frame9.pieces[i].data {
+        r.frame9.pieces[i].sealed=true
+    } else { fail .BadStream }
+}
+
+priv fn event9(mut r:Reply,event:str,data:str,stream:bool)
+    needs {std.sys.Stdio} fails {Problem,std.sys.IoError} {
+    if r.protocol9=="openai_legacy" { fold(mut r,data,stream)?;return }
+    let doc=strict(data) ?? fail .BadStream
+    let root=doc.root()
+    let kind=field(root,"type")
+    if !event.is_empty() && event!=kind { fail .BadStream }
+    if kind=="error" || root.get("error").is_some() { fail .Service }
+    if r.protocol9=="openai_responses" { responses9(mut r,root,kind,stream)? }
+    else if r.protocol9=="anthropic" { messages9(mut r,root,kind,stream)? }
+    else { fail .BadStream }
+}
